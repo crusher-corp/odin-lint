@@ -150,7 +150,10 @@ mkdir -p "$(dirname "$slot")"
 if command -v flock >/dev/null; then exec 9>"$slot.lock"; flock 9; fi
 semantics="$slot.json"
 : >"$semantics" # odin leaves an old file in place when it cannot write a new one
-check "${STRICT[@]}" -export-semantics:json -export-semantics-file:"$semantics" -export-semantics-for:"$file"
+# A `// needs:` comment speaks for everything below its procedure, so then the checker gets the whole package.
+seen=("-export-semantics-for:$file")
+[ "$target" = "$pkg" ] && grep -qsE '^[[:space:]]*// ?needs:' "$pkg"/*.odin && seen=()
+check "${STRICT[@]}" -export-semantics:json -export-semantics-file:"$semantics" "${seen[@]}"
 
 changed=null
 if git -C "$pkg" ls-files --error-unmatch -- "$file" >/dev/null 2>&1 &&
@@ -171,7 +174,7 @@ if [ -n "$out" ]; then
 	[ -n "$found" ] && block "$found"
 fi
 
-# --- pass 3: odin-lint, changed lines only ---
+# --- pass 3: odin-lint, changed lines only, except for `needs` ---
 [ -x "$lint" ] || note "odin-lint is not built, run its build.sh"
 out="$(timeout "${ODIN_CHECK_TIMEOUT:-20}" "$lint" "$semantics" -json 2>&1)"
 rc=$?
@@ -180,7 +183,8 @@ case "$rc" in
 *) note "odin-lint exited $rc: ${out:0:300}" ;;
 esac
 if [ "$rc" -eq 1 ]; then
-	found="$(show "$on_changed_lines")"
+	# A need can be broken from a changed line in another procedure or file, so those are shown wherever they are.
+	found="$(show "($on_changed_lines) or (.msgs[0] | startswith(\"[needs]\"))")"
 	[ -n "$found" ] && block "$found"
 fi
 

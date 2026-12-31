@@ -147,6 +147,15 @@ fi
 half 2
 Z3="$work/none" expect "no solver" note "no z3" "$work/proved/b.odin"
 
+project needs
+printf 'package a\n\n// needs: nothing\nstep :: proc() -> int {\n\treturn below()\n}\n' >"$work/needs/a.odin"
+printf 'package a\n\nbelow :: proc() -> int {\n\treturn 1\n}\n' >"$work/needs/b.odin"
+git -C "$work/needs" add .
+git -C "$work/needs" -c user.name=t -c user.email=t@example.invalid commit -qm needs
+expect "need that holds" silent "" "$work/needs/a.odin"
+printf 'package a\n\nimport "core:os"\n\nbelow :: proc() -> int {\n\treturn os.exists("x") ? 1 : 0\n}\n' >"$work/needs/b.odin"
+expect "need broken from another file" block "a.odin:5:" "$work/needs/b.odin"
+
 echo "text" >"$work/x.md"
 expect "not an Odin file" silent "" "$work/x.md"
 expect "file is gone" silent "" "$work/gone.odin"

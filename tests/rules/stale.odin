@@ -2,6 +2,8 @@ package stale
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem"
+import "core:mem/virtual"
 import "core:strings"
 
 Item :: struct {
@@ -274,4 +276,241 @@ ok_heap_after_free_all :: proc() {
 	s := fmt.aprint("x")
 	free_all(context.temp_allocator)
 	show(s)
+}
+
+// --- regions: memory released all at once ---
+
+Doc :: struct {
+	arena: virtual.Arena,
+	names: [dynamic]string,
+	title: string,
+}
+
+last_title: string
+
+arena_used_after_destroy :: proc() {
+	arena: virtual.Arena
+	list := make([]int, 4, virtual.arena_allocator(&arena))
+	virtual.arena_destroy(&arena)
+	list[0] = 1 // want
+}
+
+arena_named_allocator :: proc() {
+	arena: virtual.Arena
+	alloc := virtual.arena_allocator(&arena)
+	item := new(Item, alloc)
+	free_all(alloc)
+	item.hp = 1 // want
+}
+
+arena_part_of_slice :: proc() {
+	arena: virtual.Arena
+	alloc := virtual.arena_allocator(&arena)
+	list := make([]int, 4, alloc)
+	first := &list[0]
+	tail := list[1:]
+	virtual.arena_free_all(&arena)
+	first^ = 1 // want
+	tail[0] = 1 // want
+}
+
+arena_through_context :: proc() {
+	arena: mem.Arena
+	context.allocator = mem.arena_allocator(&arena)
+	s := strings.clone("x")
+	mem.arena_free_all(&arena)
+	show(s) // want
+}
+
+arena_own_new :: proc() {
+	arena: virtual.Arena
+	item, err := virtual.new(&arena, Item)
+	if err != nil {
+		return
+	}
+	virtual.arena_destroy(&arena)
+	item.hp = 1 // want
+}
+
+arena_returned :: proc(name: string) -> string {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	return strings.clone(name, virtual.arena_allocator(&arena)) // want
+}
+
+arena_returned_variable :: proc() -> []int {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	list := make([]int, 4, virtual.arena_allocator(&arena))
+	return list[:2] // want
+}
+
+arena_returned_in_list :: proc(name: string) -> [dynamic]string {
+	arena: virtual.Arena
+	alloc := virtual.arena_allocator(&arena)
+	defer free_all(alloc)
+	out: [dynamic]string
+	append(&out, strings.clone(name, alloc))
+	return out // want
+}
+
+arena_returned_in_struct :: proc(name: string) -> Item {
+	arena: virtual.Arena
+	alloc := virtual.arena_allocator(&arena)
+	defer virtual.arena_destroy(&arena)
+	item: Item
+	item.name = strings.clone(name, alloc)
+	return item // want
+}
+
+arena_returned_from_builder :: proc() -> string {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	b := strings.builder_make(virtual.arena_allocator(&arena))
+	strings.write_string(&b, "x")
+	s := strings.to_string(b)
+	return s // want
+}
+
+arena_left_in_parameter :: proc(doc: ^Doc, name: string) {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	doc.title = strings.clone(name, virtual.arena_allocator(&arena)) // want
+}
+
+arena_left_in_list :: proc(doc: ^Doc, name: string) {
+	arena: virtual.Arena
+	alloc := virtual.arena_allocator(&arena)
+	append(&doc.names, strings.clone(name, alloc)) // want
+	virtual.arena_destroy(&arena)
+}
+
+arena_left_in_global :: proc(name: string) {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	last_title = strings.clone(name, virtual.arena_allocator(&arena)) // want
+}
+
+temp_left_in_global :: proc(n: int) {
+	last_title = fmt.tprint(n) // want
+	free_all(context.temp_allocator)
+}
+
+arena_mark_used_after_end :: proc() {
+	arena: virtual.Arena
+	alloc := virtual.arena_allocator(&arena)
+	temp := virtual.arena_temp_begin(&arena)
+	list := make([]int, 4, alloc)
+	virtual.arena_temp_end(temp)
+	list[0] = 1 // want
+	virtual.arena_destroy(&arena)
+}
+
+parameter_allocator_used_after :: proc(allocator: mem.Allocator) {
+	list := make([]int, 4, allocator)
+	free_all(allocator)
+	list[0] = 1 // want
+}
+
+parsed :: proc(text: string, allocator := context.allocator) -> []string {
+	return strings.split(text, ",", allocator)
+}
+
+arena_through_own_procedure :: proc(text: string) -> []string {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	parts := parsed(text, virtual.arena_allocator(&arena))
+	return parts // want
+}
+
+ok_arena_used_before :: proc() {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	list := make([]int, 4, virtual.arena_allocator(&arena))
+	list[0] = 1
+}
+
+ok_arena_copied_out :: proc(name: string) -> (out: string) {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	inner := strings.clone(name, virtual.arena_allocator(&arena))
+	out = strings.clone(inner)
+	return out
+}
+
+ok_arena_number_out :: proc() -> int {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	list := make([]int, 4, virtual.arena_allocator(&arena))
+	return list[0] + len(list)
+}
+
+ok_arena_each_round :: proc() {
+	arena: virtual.Arena
+	alloc := virtual.arena_allocator(&arena)
+	defer virtual.arena_destroy(&arena)
+	for i in 0 ..< 4 {
+		list := make([]int, i, alloc)
+		list[0] = 1
+		free_all(alloc)
+	}
+}
+
+ok_arena_refilled :: proc(doc: ^Doc) {
+	alloc := virtual.arena_allocator(&doc.arena)
+	doc.title = strings.clone("a", alloc)
+	free_all(alloc)
+	doc.title = strings.clone("b", alloc)
+}
+
+ok_arena_reset_by_owner :: proc(doc: ^Doc) {
+	doc.title = strings.clone("a", virtual.arena_allocator(&doc.arena))
+	virtual.arena_free_all(&doc.arena)
+}
+
+ok_arena_moves_with_result :: proc(name: string) -> (doc: Doc, ok: bool) {
+	alloc := virtual.arena_allocator(&doc.arena)
+	defer if !ok {
+		virtual.arena_destroy(&doc.arena)
+	}
+	doc.title = strings.clone(name, alloc)
+	return doc, true
+}
+
+ok_other_arena :: proc() {
+	first, second: virtual.Arena
+	list := make([]int, 4, virtual.arena_allocator(&first))
+	virtual.arena_destroy(&second)
+	list[0] = 1
+	virtual.arena_destroy(&first)
+}
+
+ok_context_set_in_block :: proc() {
+	arena: virtual.Arena
+	{
+		context.allocator = virtual.arena_allocator(&arena)
+		show(strings.clone("x"))
+	}
+	s := strings.clone("y")
+	virtual.arena_destroy(&arena)
+	show(s)
+	delete(s)
+}
+
+ok_before_mark :: proc() {
+	arena: virtual.Arena
+	alloc := virtual.arena_allocator(&arena)
+	list := make([]int, 4, alloc)
+	temp := virtual.arena_temp_begin(&arena)
+	show(strings.clone("x", alloc))
+	virtual.arena_temp_end(temp)
+	list[0] = 1
+	virtual.arena_destroy(&arena)
+}
+
+ok_list_cleared :: proc(doc: ^Doc, name: string) {
+	arena: virtual.Arena
+	append(&doc.names, strings.clone(name, virtual.arena_allocator(&arena)))
+	clear(&doc.names)
+	virtual.arena_destroy(&arena)
 }

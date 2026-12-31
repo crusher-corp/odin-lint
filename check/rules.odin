@@ -13,4 +13,5 @@ RULES := [?]Rule {
 	{"leak", rule_leak},
 	{"ignored", rule_ignored},
 	{"nil", rule_nil},
+	{"needs", rule_needs},
 }

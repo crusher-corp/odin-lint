@@ -4,17 +4,17 @@ How each part works, what it was measured on and what it misses. Start with the 
 
 ## Score
 
-The first tool that notices each of the 20 bugs in `tests/bugs/`:
+The first tool that notices each of the 22 bugs in `tests/bugs/`:
 
 | Tool | When | Bugs |
 |---|---|---|
 | `check` | every edit | 3 |
 | `vet` | every edit | 4 |
-| `lint` | every edit | 9 |
+| `lint` | every edit | 11 |
 | `run`: the program stops by itself | when a test reaches the bug | 2: `index_out_of_range`, `wrong_union_variant` |
 | `checked`: `checked.sh` | when a test run through it reaches the bug | 2: `integer_overflow`, `narrowing_cast` |
 
-So 16 of 20 are stopped at the edit, and the other 4 when a test reaches them. These are the simplest form of each bug; a harder
+So 18 of 22 are stopped at the edit, and the other 4 when a test reaches them. These are the simplest form of each bug; a harder
 form can get past.
 
 ## The checker
@@ -24,7 +24,7 @@ names and types from the compiler.
 
 - `freed`: memory used, freed again or returned after `free` or `delete`.
 - `stale`: a pointer or slice used after an `append`, an insert or a delete may have moved
-  what it points to, or temporary memory used after `free_all`.
+  what it points to, or memory of an arena used after the arena was reset or destroyed.
 - `shared`: data that a thread and other code both touch without a lock, an atomic or a join
   between them.
 - `leak`: memory from the default allocator that some way out of the procedure neither frees nor
@@ -33,12 +33,58 @@ names and types from the compiler.
   comment saying why.
 - `nil`: a pointer followed before anything looked at it, when it came from a procedure with a
   `return nil`, or from `&m[key]` on a map that may not have the key.
+- `needs`: a procedure that touches more than the comment above it allows, see [Needs](#needs).
 
 `leak` stays silent where it cannot be sure: memory kept in fields or elements, a free under a
 condition, procedures that may run with another `context.allocator`, and `main`. An allocator set
 by another package is not seen, so code meant for an arena can be reported.
 `freed` and `stale` do not look inside called procedures, so they miss a pointer that a call
-made stale. Every rule sees one file at a time.
+made stale. Every rule but `needs` sees one file at a time.
+
+### Arenas
+
+Memory made with an arena belongs to it, and so does what is built from that memory: a slice of it, a struct or a list
+that holds it. When the arena is reset, freed or destroyed, all of that is stale. `stale` reports a later use, and arena
+memory that is returned although a `defer` destroys the arena. `context.temp_allocator` is an arena like any other, and
+`context.allocator = x` holds until the end of its block.
+
+An arena is known by the variable or field it is kept in. Not seen: a reset inside a called procedure, and memory
+that a called procedure took from an arena on its own.
+On 2026-12-31 the rule read about 240 packages, Odin's own and private ones, and reported nothing new in them. So it is
+quiet, but only the planted cases show what it catches.
+
+### Needs
+
+A comment says what a procedure may touch besides its arguments:
+
+```odin
+// needs: files, clock
+save_replay :: proc(path: string, game: ^Game) { ... }
+
+// needs: nothing
+step :: proc(game: ^Game, dt: f32) { ... }
+```
+
+If `step`, or anything it calls in its package, comes to read the clock, the line that leads there is reported along with
+the place where it happens. This is for code that has to give the same result every time, such as a game step that runs on
+two machines, and for code that must not allocate. A procedure without a comment is not checked. Above the `package`
+line, the comment holds for every procedure of the file that has none of its own.
+
+| Word | Means |
+|---|---|
+| `files`, `network`, `clock`, `random`, `console` | as they say. Logging is `console` |
+| `process` | arguments, environment, other programs, exit |
+| `threads` | threads and locks |
+| `memory` | the heap, `append` and new map keys included. Not memory from an allocator that the call is given, `context.temp_allocator` included |
+| `globals` | package variables, read or written, except `@(rodata)` |
+| `callbacks` | calling a procedure kept in a field or variable |
+| `foreign` | C libraries, the system, assembly |
+| the name of a package | anything in a package outside Odin's core. It is not looked into |
+
+A procedure passed as an argument counts for the one that passes it, not for the one that calls its parameter.
+
+What a core package needs comes from its procedures' types and a list in `check/rule_needs.odin`, not from reading its
+source, so a gap in that list is a miss. A need that is listed but no longer used is not reported.
 `nil` was measured on 137 real packages (2026-12-22) and reported one line, in a test, where the pointer
 cannot be nil. So it is quiet, but only the planted cases show what it catches.
 A rule for narrowing casts was written and left out (2026-12-22): it found its planted cases, but
@@ -287,6 +333,9 @@ a command that wrote no Odin, and a second or two on one that did. Its header sa
 Collections come from an `ols.json` above the file. One that is not listed there is looked for in the folders above:
 `wire:codec` is `wire/codec`, or else `codec`, in the nearest of them that has every package the file imports from
 `wire`. If there is none, the hook reports that it could not check the file.
+
+`odin-check.sh` reports findings on changed lines only, except for `needs`: there a change in one file can break the
+comment in another, so it reads the whole package and shows all of them.
 
 If a package has contracts, `odin-check.sh` also proves them, in at most 20 seconds (`ODIN_PROVE_TIMEOUT`). Without z3, or
 when the time is up, it says so and lets the edit pass.

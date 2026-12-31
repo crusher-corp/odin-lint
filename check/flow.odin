@@ -25,6 +25,7 @@ Fact :: struct {
 	at:    int, // offset of the cause, for the message
 	other: Place, // a second place this one depends on, if the rule needs it
 	maybe: bool, // holds on some paths only
+	from:  int, // offset of a second cause, if the rule needs it
 }
 
 State :: struct {
@@ -366,7 +367,7 @@ released :: proc(c: ^Check, call: ^ast.Call_Expr) -> (target: ^ast.Expr, ok: boo
 forget_reachable :: proc(f: ^Flow, call: ^ast.Call_Expr) {
 	gone: [dynamic]Place
 	for key in f.state.facts {
-		if entity(f.c, key.entity).pkg != "" {
+		if e, known := entity(f.c, key.entity); known && e.pkg != "" {
 			append(&gone, key)
 		}
 	}

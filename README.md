@@ -70,7 +70,10 @@ and what a proof does not cover.
 ## What you get
 
 - **A check after every edit.** Runs the compiler with its strict flags, then looks for bugs the compiler lets through:
-  use after free, stale pointers, leaks, ignored errors, nil pointers and data shared between threads without a lock.
+  use after free, stale pointers, memory used after its arena was reset, leaks, ignored errors, nil pointers and data
+  shared between threads without a lock.
+- **Limits on what a procedure may touch.** `// needs: nothing` above a procedure says that it uses no files, clock, random
+  numbers, globals or heap memory. `// needs: files, clock` allows those two. Whatever it calls in its package counts too.
 - **Proofs, where you ask for them.** A package with contracts is proved again after every edit. Code without contracts is
   left alone.
 - **Better compile errors.** When the model calls something that does not exist, it is told what does, looked up in your
@@ -171,8 +174,8 @@ odin test pkg -vet -vet-style -vet-semicolon -vet-tabs -vet-nil-deref \
 
 It helps, but it does not make Odin as safe as Rust.
 
-**Catching bugs.** `tests/bugs/` holds 20 small programs, each with one kind of bug. 16 are caught at the edit: 7 by the
-compiler with its strict flags on, 9 by odin-lint. The other 4 are caught when a test reaches them. These are simple
+**Catching bugs.** `tests/bugs/` holds 22 small programs, each with one kind of bug. 18 are caught at the edit: 7 by the
+compiler with its strict flags on, 11 by odin-lint. The other 4 are caught when a test reaches them. These are simple
 versions of each bug, and harder ones can get past.
 
 **Helping a model get there faster.** Not shown yet. In a small trial, a model wrote 12 programs in each setup and got the
