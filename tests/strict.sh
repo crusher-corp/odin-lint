@@ -8,7 +8,10 @@ bad=0
 for package in bugs clean limits packages; do
 	folder="$PWD/tests/strict/$package"
 	start="$folder"
-	[ -d "$folder/app" ] && start="$folder/app"
+	if [ -d "$folder/app" ]; then # by another path, which once made the compiler look into nothing
+		start="$PWD/build/strict-app"
+		ln -sfn "$folder/app" "$start"
+	fi
 	got="$(LINT_ARGS=-strict ./lint.sh "$start")"; rc=$?
 	if [ "$rc" -gt 1 ]; then echo "FAIL $package: could not run"; bad=1; continue; fi
 	want="$(grep -rHnE --include='*.odin' '// want( |$)' "$folder" | cut -d: -f1,2 | sed 's:.*/::' | sort -t: -k1,1 -k2,2n)"

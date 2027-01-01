@@ -21,7 +21,8 @@ imports() {
 }
 case " ${LINT_ARGS:-} " in *" -strict "* | *" -prove "* | *" -prove:all "*)
 	if [ -d "$target" ]; then
-		folders=("$(realpath "$target")")
+		target="$(realpath "$target")" # the compiler exports nothing for a file named by another path
+		folders=("$target")
 		for ((i = 0; i < ${#folders[@]}; i++)); do
 			for f in "${folders[i]}"/*.odin; do
 				case "$f" in *_test.odin) ;; *) set -- "$@" "-export-semantics-for:$f" ;; esac

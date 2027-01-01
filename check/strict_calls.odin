@@ -88,6 +88,9 @@ call_values :: proc(w: ^Walker, call: ^ast.Call_Expr, want: string) -> []Value {
 		return one(plain("int"))
 	}
 	e := &c.sem.entities[callee.entity]
+	if !one_meaning(w, called) {
+		return results_plain(w, callee.type)
+	}
 	if e.kind == .Builtin {
 		return builtin_values(w, call, callee, want)
 	}

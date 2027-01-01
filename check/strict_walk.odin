@@ -3,6 +3,7 @@ package odin_lint
 import "core:fmt"
 import "core:odin/ast"
 import "core:strings"
+import tf "core:odin/tool-format"
 
 // ---- Statements ----
 
@@ -246,6 +247,10 @@ walk_decl :: proc(w: ^Walker, n: ^ast.Value_Decl) {
 			continue
 		}
 		id := entity_at(w.c, name.pos.offset)
+		if id < 0 {
+			no(w, name, "strict mode does not know %s", text_of(w.c, name))
+			continue
+		}
 		type := entity_type(w.c, id)
 		if type == "" {
 			type = want
@@ -582,6 +587,10 @@ bind :: proc(w: ^Walker, e: ^ast.Expr, v: Value, places: []Spot, type: string) {
 		return
 	}
 	id := entity_at(w.c, name.pos.offset)
+	if id < 0 {
+		no(w, name, "strict mode does not know %s", text_of(w.c, name))
+		return
+	}
 	var := declare(w, id)
 	if places == nil {
 		if kind(w, v.type) != .Plain {
@@ -649,10 +658,6 @@ walk_clauses :: proc(w: ^Walker, body: ^ast.Stmt, label: ^ast.Expr, each: proc(w
 	}
 	t := pop(&w.targets)
 	join_states(w, t.breaks[:])
-	if label != nil {
-		t = pop(&w.targets)
-		join_states(w, t.breaks[:])
-	}
 }
 
 @(private = "file")
@@ -774,8 +779,19 @@ through_pointer :: proc(w: ^Walker, places: []Spot, type: string, node: ^ast.Nod
 	return target_of(w, places, type, static, node), t[1:]
 }
 
-// The storage an expression names. `static`: it is a field marked `// static`.
+// The storage an expression names, or the unnamed storage of its value. `static`: it is a field marked `// static`.
 places_of :: proc(w: ^Walker, e: ^ast.Expr) -> (places: []Spot, type: string, static: bool) {
+	if found, found_type, found_static, ok := storage_of(w, e); ok {
+		return found, found_type, found_static
+	}
+	v := value_of(w, e)
+	return held_place(hold(w, v, e)), v.type, false
+}
+
+// Not ok for an expression that names no storage. It never asks for the value of `e` itself, because reading a value
+// asks for its storage: each waiting for the other never ends.
+@(private = "file")
+storage_of :: proc(w: ^Walker, e: ^ast.Expr) -> (places: []Spot, type: string, static, ok: bool) {
 	one :: proc(p: Spot) -> []Spot {
 		out := make([]Spot, 1)
 		out[0] = p
@@ -783,7 +799,8 @@ places_of :: proc(w: ^Walker, e: ^ast.Expr) -> (places: []Spot, type: string, st
 	}
 	#partial switch n in e.derived {
 	case ^ast.Paren_Expr:
-		return places_of(w, n.expr)
+		places, type, static = places_of(w, n.expr)
+		return places, type, static, true
 	case ^ast.Ident:
 		id := entity_at(w.c, n.pos.offset)
 		type = entity_type(w.c, id)
@@ -796,7 +813,7 @@ places_of :: proc(w: ^Walker, e: ^ast.Expr) -> (places: []Spot, type: string, st
 			if named == nil || named.kind != .Variable {
 				break // a constant
 			}
-			return one({GLOBAL, ""}), type, false
+			return one({GLOBAL, ""}), type, false, true
 		}
 		if v.by_ref {
 			if v.killed != "" {
@@ -805,9 +822,9 @@ places_of :: proc(w: ^Walker, e: ^ast.Expr) -> (places: []Spot, type: string, st
 			for r in v.roots {
 				static ||= r.var == GLOBAL
 			}
-			return keys_of(v.roots), type, static && kind(w, type) != .Plain
+			return keys_of(v.roots), type, static && kind(w, type) != .Plain, true
 		}
-		return one({id, ""}), type, false
+		return one({id, ""}), type, false, true
 	case ^ast.Selector_Expr:
 		if base, is_ident := n.expr.derived.(^ast.Ident); is_ident {
 			named := entity(w.c, entity_at(w.c, base.pos.offset)) or_else nil
@@ -816,7 +833,7 @@ places_of :: proc(w: ^Walker, e: ^ast.Expr) -> (places: []Spot, type: string, st
 				if field == nil || field.kind != .Variable {
 					break
 				}
-				return one({GLOBAL, ""}), entity_type(w.c, entity_at(w.c, n.field.pos.offset)), false
+				return one({GLOBAL, ""}), entity_type(w.c, entity_at(w.c, n.field.pos.offset)), false, true
 			}
 			if named != nil && named.kind == .Type {
 				break
@@ -828,6 +845,7 @@ places_of :: proc(w: ^Walker, e: ^ast.Expr) -> (places: []Spot, type: string, st
 		base, base_type, base_static := places_of(w, n.expr)
 		base, base_type = through_pointer(w, base, base_type, n.expr, base_static)
 		field := entity_at(w.c, n.field.pos.offset)
+		one_meaning(w, n.field)
 		type = entity_type(w.c, field)
 		if type == "" {
 			// `v.x` or `v.xyz` on a small array
@@ -839,17 +857,17 @@ places_of :: proc(w: ^Walker, e: ^ast.Expr) -> (places: []Spot, type: string, st
 			if len(n.field.name) > 1 && strings.has_prefix(t, "[") {
 				type = fmt.aprintf("[%d]%s", len(n.field.name), type)
 			}
-			return at_paths(base, "#"), type, false
+			return at_paths(base, "#"), type, false, true
 		}
-		return at_paths(base, strings.concatenate({".", n.field.name})), type, w.types.static[field]
+		return at_paths(base, strings.concatenate({".", n.field.name})), type, w.types.static[field], true
 	case ^ast.Deref_Expr:
 		base, base_type, base_static := places_of(w, n.expr)
 		t := shape(w, base_type)
 		if !strings.has_prefix(t, "^") {
 			no(w, e, "strict mode cannot follow this pointer")
-			return base, "", false
+			return base, "", false, true
 		}
-		return target_of(w, base, base_type, base_static, n.expr), t[1:], false
+		return target_of(w, base, base_type, base_static, n.expr), t[1:], false, true
 	case ^ast.Index_Expr:
 		base, base_type, base_static := places_of(w, n.expr)
 		if strings.has_prefix(shape(w, base_type), "^") {
@@ -862,26 +880,30 @@ places_of :: proc(w: ^Walker, e: ^ast.Expr) -> (places: []Spot, type: string, st
 		t := shape(w, base_type)
 		switch {
 		case t == "string" || t == "untyped string" || t == "cstring":
-			return at_paths(target_of(w, base, base_type, base_static, n.expr), "#"), "u8", false
+			return at_paths(target_of(w, base, base_type, base_static, n.expr), "#"), "u8", false, true
 		case strings.has_prefix(t, "matrix["):
-			return at_paths(base, "#"), fmt.aprintf("[1]%s", t[matching_square(t, 6) + 1:]), false
+			return at_paths(base, "#"), fmt.aprintf("[1]%s", t[matching_square(t, 6) + 1:]), false, true
 		case strings.has_prefix(t, "[^]"):
 			no(w, e, "[^]: an index out of range is not caught")
-			return base, element_type(t), false
+			return base, element_type(t), false, true
 		case strings.has_prefix(t, "[]"), strings.has_prefix(t, "[dynamic]"), strings.has_prefix(t, "map["):
-			return at_paths(target_of(w, base, base_type, base_static, n.expr), "#"), element_type(t), false
+			return at_paths(target_of(w, base, base_type, base_static, n.expr), "#"), element_type(t), false, true
 		case strings.has_prefix(t, "["):
-			return at_paths(base, "#"), element_type(t), false
+			return at_paths(base, "#"), element_type(t), false, true
 		}
 		no(w, e, "strict mode does not know what this index gives")
-		return base, "", false
+		return base, "", false, true
 	case ^ast.Matrix_Index_Expr:
 		base, base_type, base_static := places_of(w, n.expr)
 		base, base_type = through_pointer(w, base, base_type, n.expr, base_static)
 		value_of(w, n.row_index)
 		value_of(w, n.column_index)
 		t := shape(w, base_type)
-		return at_paths(base, "#"), t[matching_square(t, 6) + 1:], false
+		if !strings.has_prefix(t, "matrix[") {
+			no(w, e, "strict mode does not know what this index gives")
+			return base, "", false, true
+		}
+		return at_paths(base, "#"), t[matching_square(t, 6) + 1:], false, true
 	case ^ast.Type_Assertion:
 		base, base_type, base_static := places_of(w, n.expr)
 		base, base_type = through_pointer(w, base, base_type, n.expr, base_static)
@@ -898,10 +920,9 @@ places_of :: proc(w: ^Walker, e: ^ast.Expr) -> (places: []Spot, type: string, st
 				type = parts[0]
 			}
 		}
-		return at_paths(base, "!"), type, base_static
+		return at_paths(base, "!"), type, base_static, true
 	}
-	v := value_of(w, e)
-	return one(hold(w, v, e)), v.type, false
+	return nil, "", false, false
 }
 
 // ---- Values ----
@@ -1096,7 +1117,11 @@ values_of :: proc(w: ^Walker, e: ^ast.Expr, want := "", count := 1) -> []Value {
 }
 
 read_expr :: proc(w: ^Walker, e: ^ast.Expr) -> Value {
-	places, type, static := places_of(w, e)
+	places, type, static, ok := storage_of(w, e)
+	if !ok {
+		no(w, e, "strict mode does not know what this names")
+		return plain("int")
+	}
 	if static {
 		for p in places {
 			check_alive(w, p, e, true)
@@ -1111,6 +1136,7 @@ read_expr :: proc(w: ^Walker, e: ^ast.Expr) -> Value {
 value_of_name :: proc(w: ^Walker, index: i32, node: ^ast.Node) -> Value {
 	named := &w.c.sem.entities[index]
 	type := entity_type(w.c, index)
+	one_meaning(w, node)
 	#partial switch named.kind {
 	case .Constant:
 		if type == "untyped string" {
@@ -1125,6 +1151,30 @@ value_of_name :: proc(w: ^Walker, index: i32, node: ^ast.Node) -> Value {
 	}
 	no(w, node, "strict mode does not follow %s as a value", named.name)
 	return plain("proc()")
+}
+
+// In a generic procedure a name can be something else each time the procedure is used with other types: another member of
+// a procedure group, or the field of another struct. Only the first is looked at here, so the others have to be the same.
+one_meaning :: proc(w: ^Walker, node: ^ast.Node) -> bool {
+	name := node
+	#partial switch n in node.derived {
+	case ^ast.Paren_Expr:
+		return one_meaning(w, n.expr)
+	case ^ast.Selector_Expr:
+		name = n.field
+	}
+	found := tf.find_idents(w.c.exported.uses, name.pos.offset)
+	for other in found[min(1, len(found)):] {
+		a, b := &w.c.sem.entities[found[0].entity], &w.c.sem.entities[other.entity]
+		if a.kind == .Type && b.kind == .Type {
+			continue // a generic type, and what it is here
+		}
+		if other.entity != found[0].entity && (a.kind != b.kind || a.kind == .Procedure || a.type != b.type) {
+			no(w, name, "%s is not the same for all types this is used with", a.name)
+			return false
+		}
+	}
+	return true
 }
 
 // Who calls a procedure through a value cannot know what it does, so it may do nothing that matters.

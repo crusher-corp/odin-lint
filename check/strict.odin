@@ -180,6 +180,9 @@ run_strict :: proc(sem: ^tf.Semantics) -> []Finding {
 		append(&checks, c)
 	}
 	s.checks = checks[:]
+	if len(checks) == 0 {
+		fail("strict: the compiler looked into no file, so there is nothing that could be called safe")
+	}
 	for e in sem.entities {
 		if e.kind == .Type && e.type >= 0 && sem.types[e.type] != e.name {
 			if e.name not_in s.types.texts {
@@ -1014,6 +1017,10 @@ walk_proc :: proc(s: ^Strict, p: ^Strict_Proc) {
 		p      = p,
 	}
 	w.s.reachable = true
+	if never_compiled(p.c, p.lit) {
+		refuse(s, p.c, p.lit.pos, "%s is generic and nothing here uses it: the compiler never looks into such a procedure", p.name)
+		return
+	}
 	for param, i in p.params {
 		k := kind(&w, param.type)
 		if k == .Unknown || k == .Raw {
@@ -1075,6 +1082,33 @@ mentions :: proc(c: ^Check, body: ^ast.Stmt, index: i32) -> bool {
 	v := ast.Visitor{visit, &k}
 	ast.walk(&v, body)
 	return k.found
+}
+
+// A generic procedure that is never used: its body has names, and the compiler says nothing about any of them.
+@(private = "file")
+never_compiled :: proc(c: ^Check, lit: ^ast.Proc_Lit) -> bool {
+	if lit.type.params == nil || !strings.contains(text_of(c, lit.type.params), "$") {
+		return false
+	}
+	Search :: struct {
+		c:            ^Check,
+		names, known: int,
+	}
+	visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+		if node == nil {
+			return nil
+		}
+		k := (^Search)(v.data)
+		if ident, is_ident := node.derived.(^ast.Ident); is_ident {
+			k.names += 1
+			k.known += entity_at(k.c, ident.pos.offset) >= 0 ? 1 : 0
+		}
+		return v
+	}
+	k := Search{c, 0, 0}
+	v := ast.Visitor{visit, &k}
+	ast.walk(&v, lit.body)
+	return k.names > 0 && k.known == 0
 }
 
 // What happens at a return, or at the end of the body.
