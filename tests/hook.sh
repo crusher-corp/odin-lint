@@ -155,6 +155,8 @@ git -C "$work/needs" -c user.name=t -c user.email=t@example.invalid commit -qm n
 expect "need that holds" silent "" "$work/needs/a.odin"
 printf 'package a\n\nimport "core:os"\n\nbelow :: proc() -> int {\n\treturn os.exists("x") ? 1 : 0\n}\n' >"$work/needs/b.odin"
 expect "need broken from another file" block "a.odin:5:" "$work/needs/b.odin"
+printf 'package a\n\n// never: files\nstep :: proc() -> int {\n\treturn below()\n}\n' >"$work/needs/a.odin"
+expect "never broken from another file" block "a.odin:5:" "$work/needs/b.odin"
 
 echo "text" >"$work/x.md"
 expect "not an Odin file" silent "" "$work/x.md"

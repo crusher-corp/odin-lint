@@ -11,8 +11,8 @@ names, plain reads of atomics, missing switch cases. odin-lint adds the plain fo
 of use after free, double free, stale pointers, leaks, data races, dropped
 errors, pointers followed without a nil check, and arena memory used after a reset.
 A `// needs: files, clock` or `// needs: nothing` comment limits what a procedure and
-all it calls may touch. When one is reported, hand the value in; do not widen the comment
-unless the task asks for it.
+all it calls may touch; `// never: blocking, memory` forbids just those. When one is
+reported, hand the value in; do not change the comment unless the task asks for it.
 This file covers what both can miss. Each rule names its case in odin-lint's `tests/bugs/`.
 
 ## Look it up

@@ -7,9 +7,12 @@ import "core:log"
 import "core:math"
 import "core:math/rand"
 import "core:mem"
+import "core:net"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:sync/chan"
+import "core:thread"
 import "core:time"
 
 World :: struct {
@@ -258,4 +261,132 @@ ok_accepted :: proc(x: int) {
 
 ok_not_marked :: proc() {
 	fmt.println(counter)
+}
+
+// ---- never ----
+
+// never: files
+denied :: proc(path: string) -> bool {
+	return os.exists(path) // want
+}
+
+// never: clock
+denied_below :: proc(path: string) -> bool {
+	fmt.println(path)
+	return middle() > 0 // want
+}
+
+middle :: proc() -> i64 {
+	return time.time_to_unix(stamp())
+}
+
+// never: clock
+ok_denies_other_things :: proc(path: string) -> bool {
+	fmt.println(path, counter)
+	return os.exists(path)
+}
+
+// A comment is taken at its word.
+// never: clock
+denied_by_word :: proc() -> int {
+	return says_clock() // want
+}
+
+// needs: clock
+says_clock :: proc() -> int {
+	return 1
+}
+
+// needs: files, console
+// never: blocking
+both :: proc(path: string) {
+	fmt.println(path)
+	_ = os.exists(path) // want
+}
+
+// never: files
+// never: memory
+two_lines :: proc(path: string) -> []int {
+	_ = os.exists(path) // want
+	return make([]int, 2) // want
+}
+
+// never: nothing // want
+nothing_denied :: proc() {}
+
+// needs: blocking // want
+waits_is_no_need :: proc() {}
+
+// ---- waiting ----
+
+lock: sync.Mutex
+done: sync.Sema
+box: chan.Chan(int)
+taken: int
+
+// never: blocking
+waits_for_lock :: proc() {
+	sync.lock(&lock) // want
+	sync.unlock(&lock)
+}
+
+// never: blocking
+waits_in_guard :: proc() {
+	if sync.guard(&lock) { // want
+		counter += 1
+	}
+}
+
+// never: blocking
+waits_for_signal :: proc() {
+	sync.sema_wait(&done) // want
+}
+
+// never: blocking
+sleeps :: proc() {
+	time.sleep(time.Millisecond) // want
+}
+
+// never: blocking
+receives :: proc() -> int {
+	return chan.recv(box) or_else 0 // want
+}
+
+// never: blocking
+joins :: proc(t: ^thread.Thread) {
+	thread.join(t) // want
+}
+
+// never: blocking
+dials :: proc() {
+	_, _ = net.dial_tcp("localhost:80") // want
+}
+
+// A `needs` comment in between says nothing of waiting, so it must still come through.
+// never: blocking
+waits_below :: proc() {
+	says_threads() // want
+}
+
+// needs: threads, globals
+says_threads :: proc() {
+	sync.lock(&lock)
+	sync.unlock(&lock)
+}
+
+// never: blocking
+ok_does_not_wait :: proc() -> (int, bool) {
+	if sync.try_lock(&lock) {
+		sync.unlock(&lock)
+	}
+	sync.sema_post(&done)
+	sync.atomic_add(&taken, 1)
+	_ = time.now()
+	fmt.println(net.address_to_string(net.IP4_Loopback))
+	return chan.try_recv(box)
+}
+
+// never: blocking, files
+ok_calls_itself :: proc(n: int) -> int {
+	return n == 0 ? 0 : ok_calls_itself(n - 1)
 }

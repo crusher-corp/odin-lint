@@ -19,9 +19,18 @@ the comment holds for every procedure of the file that has none of its own. Proc
 
 A package outside Odin's core is not looked into: it is a need of its own, written as its name. A procedure handed over
 as an argument is charged to whoever hands it over, not to the one that calls its parameter.
+
+The other way round, what a procedure must not touch, with all else free:
+
+	// never: network, blocking
+
+It takes the same words, and `blocking`. What nobody looks into (callbacks, foreign code, other packages) is silent here
+unless it is named too.
 */
 
 NEEDS_MARK :: "needs:"
+NEVER_MARK :: "never:"
+BLOCKING :: "blocking" // waits for a lock, a thread, a file, the network or a time. Only for `never:`
 NOTHING :: "nothing"
 
 NEEDS := [?]string {
@@ -176,6 +185,14 @@ Mention :: struct {
 Cause :: struct {
 	what: string,
 	pos:  tokenizer.Pos,
+	via:  ^Body, // the procedure it was called through, nil where it happens
+}
+
+// What the comments above a procedure say.
+@(private = "file")
+Limits :: struct {
+	needs: Maybe([]string),
+	never: []string,
 }
 
 @(private = "file")
@@ -185,12 +202,12 @@ Decl_Key :: struct {
 
 @(private = "file")
 Body :: struct {
-	c:        ^Check,
-	name:     string,
-	lit:      ^ast.Proc_Lit,
-	declared: Maybe([]string),
-	mentions: [dynamic]Mention, // in the order they are written
-	needs:    map[string]Cause, // its own and those of what it calls
+	c:            ^Check,
+	name:         string,
+	lit:          ^ast.Proc_Lit,
+	using limits: Limits,
+	mentions:     [dynamic]Mention, // in the order they are written
+	reaches:      map[string]Cause, // its own needs and those of what it calls, and BLOCKING
 }
 
 @(private = "file")
@@ -211,7 +228,7 @@ Stray :: struct {
 the_package: Package
 
 rule_needs :: proc(c: ^Check) {
-	if !has_needs(c) {
+	if !has_limits(c) {
 		return
 	}
 	read_package(c.sem)
@@ -221,10 +238,13 @@ rule_needs :: proc(c: ^Check) {
 		}
 	}
 	for body in the_package.order {
-		allowed, is_declared := body.declared.?
-		if is_declared && body.c.file.fullpath == c.file.fullpath {
+		if body.c.file.fullpath != c.file.fullpath {
+			continue
+		}
+		if allowed, is_declared := body.needs.?; is_declared {
 			check_needs(c, body, allowed)
 		}
+		check_never(c, body)
 	}
 }
 
@@ -233,9 +253,14 @@ needs_of :: proc(c: ^Check, lit: ^ast.Proc_Lit) -> (needs: []string, ok: bool) {
 	read_package(c.sem)
 	for body in the_package.order {
 		if body.c.file.fullpath == c.file.fullpath && body.lit.pos.offset == lit.pos.offset {
-			needs, _ = slice.map_keys(body.needs) // the arena grows
-			slice.sort(needs)
-			return needs, true
+			found: [dynamic]string
+			for need in body.reaches {
+				if need != BLOCKING {
+					append(&found, need)
+				}
+			}
+			slice.sort(found[:])
+			return found[:], true
 		}
 	}
 	return
@@ -248,19 +273,19 @@ check_needs :: proc(c: ^Check, body: ^Body, allowed: []string) {
 		missing: [dynamic]string
 		cause: Cause
 		if m.need != "" {
-			if !slice.contains(allowed, m.need) && !told[m.need] {
+			if m.need != BLOCKING && !slice.contains(allowed, m.need) && !told[m.need] {
 				append(&missing, m.need)
 			}
 		} else {
 			callee := the_package.bodies[m.callee]
-			for need in callee.needs {
-				if !slice.contains(allowed, need) && !told[need] {
+			for need in callee.reaches {
+				if need != BLOCKING && !slice.contains(allowed, need) && !told[need] {
 					append(&missing, need)
 				}
 			}
 			slice.sort(missing[:])
 			if len(missing) > 0 {
-				cause = callee.needs[missing[0]]
+				cause = callee.reaches[missing[0]]
 			}
 		}
 		if len(missing) == 0 {
@@ -268,15 +293,6 @@ check_needs :: proc(c: ^Check, body: ^Body, allowed: []string) {
 		}
 		for need in missing {
 			told[need] = true
-		}
-		through := ""
-		if cause.what != "" {
-			through = fmt.aprintf(
-				" (%s at %s:%d)",
-				cause.what,
-				filepath.base(cause.pos.file),
-				cause.pos.line,
-			)
 		}
 		list := strings.join(missing[:], ", ")
 		report(
@@ -287,33 +303,87 @@ check_needs :: proc(c: ^Check, body: ^Body, allowed: []string) {
 			len(allowed) == 0 ? NOTHING : fmt.aprintf("only %s", strings.join(allowed, ", ")),
 			m.what,
 			list,
-			through,
+			way_to(cause, missing[0]),
 			list,
 		)
 	}
 }
 
 @(private = "file")
-needs_text :: proc(token: tokenizer.Token) -> (text: string, ok: bool) {
+check_never :: proc(c: ^Check, body: ^Body) {
+	for denied, i in body.never {
+		if slice.contains(body.never[:i], denied) {
+			continue
+		}
+		for m in body.mentions {
+			cause: Cause
+			if m.need == "" {
+				if the_package.bodies[m.callee] == body {
+					continue
+				}
+				cause = the_package.bodies[m.callee].reaches[denied] or_continue
+			} else if m.need != denied {
+				continue
+			}
+			report(
+				c,
+				m.pos,
+				"`%s` says `never: %s`, but %s %s%s",
+				body.name,
+				denied,
+				m.what,
+				denied == BLOCKING ? "can wait" : fmt.aprintf("needs %s", denied),
+				way_to(cause, denied),
+			)
+			break // the first place is enough
+		}
+	}
+}
+
+// " (through `read`, `os.open` at files.odin:12)", or "" when it happens right there.
+@(private = "file")
+way_to :: proc(cause: Cause, need: string) -> string {
+	if cause.what == "" {
+		return ""
+	}
+	b := strings.builder_make()
+	strings.write_string(&b, " (")
+	last := cause
+	for last.via != nil {
+		fmt.sbprintf(&b, "%s`%s`, ", last == cause ? "through " : "", last.via.name)
+		last = last.via.reaches[need]
+	}
+	fmt.sbprintf(&b, "%s at %s:%d)", last.what, filepath.base(last.pos.file), last.pos.line)
+	return strings.to_string(b)
+}
+
+// The words of a `// needs:` or `// never:` comment.
+@(private = "file")
+limit_text :: proc(token: tokenizer.Token) -> (mark, text: string, ok: bool) {
 	if !strings.has_prefix(token.text, "//") {
 		return
 	}
 	text = strings.trim_space(token.text[2:])
-	if !strings.has_prefix(text, NEEDS_MARK) {
+	switch {
+	case strings.has_prefix(text, NEEDS_MARK):
+		mark = NEEDS_MARK
+	case strings.has_prefix(text, NEVER_MARK):
+		mark = NEVER_MARK
+	case:
 		return
 	}
-	text = text[len(NEEDS_MARK):]
+	text = text[len(mark):]
 	if end := strings.index(text, "//"); end >= 0 {
 		text = text[:end]
 	}
-	return strings.trim_space(text), true
+	return mark, strings.trim_space(text), true
 }
 
 @(private = "file")
-has_needs :: proc(c: ^Check) -> bool {
+has_limits :: proc(c: ^Check) -> bool {
 	for group in c.file.comments {
 		for token in group.list {
-			if _, ok := needs_text(token); ok {
+			if _, _, ok := limit_text(token); ok {
 				return true
 			}
 		}
@@ -350,7 +420,7 @@ Reader :: struct {
 	lines: []string,
 	marks:  map[int]tokenizer.Token, // by line
 	used:   map[int]bool,
-	header: Maybe([]string),
+	header: Limits,
 }
 
 @(private = "file")
@@ -361,11 +431,11 @@ read_bodies :: proc(c: ^Check) {
 	}
 	for group in c.file.comments {
 		for token in group.list {
-			text := needs_text(token) or_continue
+			mark, text := limit_text(token) or_continue
 			r.marks[token.pos.line] = token
 			if token.pos.offset < c.file.pkg_token.pos.offset {
 				r.used[token.pos.line] = true
-				r.header = read_needs(c, token.pos, text)
+				read_limit(c, &r.header, token.pos, mark, text)
 			}
 		}
 	}
@@ -404,7 +474,7 @@ add_body :: proc(r: ^Reader, name_expr: ^ast.Expr, lit: ^ast.Proc_Lit) {
 	if !is_ident {
 		return
 	}
-	declared := r.header
+	own: Limits
 	for line := name.pos.line - 1; line > 0; line -= 1 {
 		text := strings.trim_space(r.lines[line - 1])
 		if !strings.has_prefix(text, "//") && !strings.has_prefix(text, "@") {
@@ -412,42 +482,58 @@ add_body :: proc(r: ^Reader, name_expr: ^ast.Expr, lit: ^ast.Proc_Lit) {
 		}
 		if token, ok := r.marks[line]; ok && !r.used[line] {
 			r.used[line] = true
-			declared = read_needs(r.c, token.pos, needs_text(token) or_else "")
+			if mark, words, is_limit := limit_text(token); is_limit {
+				read_limit(r.c, &own, token.pos, mark, words)
+			}
 		}
+	}
+	if own.needs == nil {
+		own.needs = r.header.needs
+	}
+	if own.never == nil {
+		own.never = r.header.never
 	}
 	if lit.body == nil {
 		return
 	}
-	body := new_clone(Body{c = r.c, name = name.name, lit = lit, declared = declared})
+	body := new_clone(Body{c = r.c, name = name.name, lit = lit, limits = own})
 	the_package.bodies[{r.c.exported.file, name.pos.offset}] = body
 	append(&the_package.order, body)
 }
 
 @(private = "file")
-read_needs :: proc(c: ^Check, pos: tokenizer.Pos, text: string) -> []string {
-	needs: [dynamic]string
-	if text == NOTHING {
-		return needs[:]
+read_limit :: proc(c: ^Check, limits: ^Limits, pos: tokenizer.Pos, mark, text: string) {
+	words: [dynamic]string
+	if mark == NEVER_MARK {
+		append(&words, ..limits.never) // a second line adds to the first
 	}
 	for part in strings.split(text, ",") {
 		word := strings.trim_space(part)
-		if !is_need(c, word) {
+		if mark == NEEDS_MARK && text == NOTHING {
+			break
+		}
+		if !is_need(c, word) && !(mark == NEVER_MARK && word == BLOCKING) {
 			append(
 				&the_package.stray,
 				Stray {
 					pos,
 					fmt.aprintf(
-						"`%s` is not a need. There are %s, the name of a package this one imports, or `%s` alone",
+						"`%s` is not a need. There are %s, the name of a package this one imports, or `%s`%s",
 						word,
 						strings.join(NEEDS[:], ", "),
-						NOTHING,
+						mark == NEVER_MARK ? BLOCKING : NOTHING,
+						mark == NEVER_MARK ? "" : " alone",
 					),
 				},
 			)
 		}
-		append(&needs, word)
+		append(&words, word)
 	}
-	return needs[:]
+	if mark == NEVER_MARK {
+		limits.never = words[:]
+	} else {
+		limits.needs = words[:]
+	}
 }
 
 @(private = "file")
@@ -667,7 +753,50 @@ outside_needs :: proc(w: ^Walk, name: ^ast.Ident, e: ^tf.Entity, type: string) {
 			mention(w, name.pos, "random", what)
 		}
 	}
-	mention(w, name.pos, need_by_name(folder, e.name), what)
+	need := need_by_name(folder, e.name)
+	mention(w, name.pos, need, what)
+	if can_wait(folder, e.name, need) {
+		mention(w, name.pos, BLOCKING, what)
+	}
+}
+
+@(private = "file")
+can_wait :: proc(folder, name, need: string) -> bool {
+	starts :: proc(name: string, prefixes: []string) -> bool {
+		for prefix in prefixes {
+			if strings.has_prefix(name, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	switch folder {
+	case "time":
+		return name == "sleep" || name == "accurate_sleep"
+	case "net":
+		return starts(name, {"accept", "dial", "recv", "send", "resolve", "get_dns", "enumerate"})
+	case "nbio":
+		return starts(name, {"run", "tick", "open_sync", "read_entire_file"})
+	case "thread":
+		return starts(name, {"join", "destroy", "pool_join", "pool_finish", "pool_destroy", "pool_shutdown"})
+	case "os":
+		return need == "files" || starts(name, {"process_wait", "process_exec"})
+	case "sync/chan":
+		return starts(name, {"send", "recv", "select"})
+	}
+	if folder == "sync" || strings.has_prefix(folder, "sync/") {
+		if strings.contains(name, "try_") || strings.contains(name, "unlock") {
+			return false
+		}
+		return(
+			strings.contains(name, "lock") ||
+			strings.contains(name, "guard") ||
+			strings.has_suffix(name, "wait") ||
+			strings.contains(name, "wait_with_timeout") ||
+			starts(name, {"once_do", "park"}) \
+		)
+	}
+	return need == "files"
 }
 
 @(private = "file")
@@ -772,35 +901,39 @@ body_offset :: proc(body: ^Body) -> int {
 @(private = "file")
 settle_needs :: proc() {
 	for body in the_package.order {
-		if declared, ok := body.declared.?; ok {
-			for need in declared {
-				body.needs[need] = {"as it says itself", body.lit.pos}
-			}
-			continue
+		for need in body.needs.? or_else nil {
+			body.reaches[need] = {"as it says itself", body.lit.pos, nil}
 		}
 		for m in body.mentions {
-			if m.need != "" && m.need not_in body.needs {
-				body.needs[m.need] = {m.what, m.pos}
+			if m.need != "" && passes_on(body, m.need) {
+				body.reaches[m.need] = {m.what, m.pos, nil}
 			}
 		}
 	}
 	for changed := true; changed; {
 		changed = false
 		for body in the_package.order {
-			if _, is_declared := body.declared.?; is_declared {
-				continue
-			}
 			for m in body.mentions {
 				if m.need != "" {
 					continue
 				}
-				for need, cause in the_package.bodies[m.callee].needs {
-					if need not_in body.needs {
-						body.needs[need] = cause
+				callee := the_package.bodies[m.callee]
+				if callee == body {
+					continue // adding to a map while going through it
+				}
+				for need in callee.reaches {
+					if passes_on(body, need) {
+						body.reaches[need] = {m.what, m.pos, callee}
 						changed = true
 					}
 				}
 			}
 		}
 	}
+}
+
+// Whether `need` is news to the callers of `body`. Waiting is no need, so a `// needs:` comment does not speak of it.
+@(private = "file")
+passes_on :: proc(body: ^Body, need: string) -> bool {
+	return need not_in body.reaches && (body.needs == nil || need == BLOCKING)
 }

@@ -85,6 +85,29 @@ A procedure passed as an argument counts for the one that passes it, not for the
 
 What a core package needs comes from its procedures' types and a list in `check/rule_needs.odin`, not from reading its
 source, so a gap in that list is a miss. A need that is listed but no longer used is not reported.
+
+`// never:` is the other way round: it forbids what it lists and leaves the rest free.
+
+```odin
+// never: blocking, memory
+mix :: proc(voices: []Voice, out: []f32) { ... }
+```
+
+```
+`mix` says `never: blocking`, but `next_block` can wait (through `refill`, `os.read` at stream.odin:41)
+```
+
+It takes the words of the table, and one more:
+
+- `blocking`: waits for a lock, a thread, a channel, a file, the network or a time. `try_lock` and `unlock` do not wait.
+  It does not know that a socket was set not to block, so accept those lines.
+  Printing and heap memory can wait too, now and then, but have words of their own: `console` and `memory`.
+
+What nobody looks into is not reported here unless it is named: code behind a field or variable (`callbacks`), C libraries
+(`foreign`) and packages outside Odin's core. So for an audio callback or the like, write
+`// never: blocking, memory, callbacks, foreign`. A procedure can have both comments. A second `never:` line adds to the
+first. To accept a line, put `// lint:ignore needs: reason` above it, as for `// needs:`.
+
 `nil` was measured on 137 real packages (2026-12-22) and reported one line, in a test, where the pointer
 cannot be nil. So it is quiet, but only the planted cases show what it catches.
 A rule for narrowing casts was written and left out (2026-12-22): it found its planted cases, but

@@ -73,7 +73,8 @@ and what a proof does not cover.
   use after free, stale pointers, memory used after its arena was reset, leaks, ignored errors, nil pointers and data
   shared between threads without a lock.
 - **Limits on what a procedure may touch.** `// needs: nothing` above a procedure says that it uses no files, clock, random
-  numbers, globals or heap memory. `// needs: files, clock` allows those two. Whatever it calls in its package counts too.
+  numbers, globals or heap memory. `// needs: files, clock` allows those two. `// never: blocking, network` forbids those and
+  leaves the rest free. Whatever it calls in its package counts too.
 - **Proofs, where you ask for them.** A package with contracts is proved again after every edit. Code without contracts is
   left alone.
 - **Better compile errors.** When the model calls something that does not exist, it is told what does, looked up in your

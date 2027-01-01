@@ -150,9 +150,9 @@ mkdir -p "$(dirname "$slot")"
 if command -v flock >/dev/null; then exec 9>"$slot.lock"; flock 9; fi
 semantics="$slot.json"
 : >"$semantics" # odin leaves an old file in place when it cannot write a new one
-# A `// needs:` comment speaks for everything below its procedure, so then the checker gets the whole package.
+# A `// needs:` or `// never:` comment speaks for everything below its procedure, so then the checker gets the whole package.
 seen=("-export-semantics-for:$file")
-[ "$target" = "$pkg" ] && grep -qsE '^[[:space:]]*// ?needs:' "$pkg"/*.odin && seen=()
+[ "$target" = "$pkg" ] && grep -qsE '^[[:space:]]*// ?(needs|never):' "$pkg"/*.odin && seen=()
 check "${STRICT[@]}" -export-semantics:json -export-semantics-file:"$semantics" "${seen[@]}"
 
 changed=null
