@@ -165,7 +165,7 @@ Target :: struct {
 
 STRICT :: "strict"
 
-run_strict :: proc(sem: ^tf.Semantics) -> []Finding {
+run_strict :: proc(sem: ^tf.Semantics, collections: map[string]string) -> []Finding {
 	s := new(Strict)
 	checks: [dynamic]Check
 	for &exported in sem.exported {
@@ -189,13 +189,22 @@ run_strict :: proc(sem: ^tf.Semantics) -> []Finding {
 				s.types.texts[e.name] = {}
 			}
 			append(&s.types.texts[e.name], sem.types[e.type])
+			for c in s.checks {
+				s.types.own[e.name] ||= c.exported.file == e.file
+			}
 		}
 	}
+	collect_foreign(&s.types.outside, sem, s.checks, collections)
 	// From core:strings: the only type of another package that owns something.
 	s.types.structs["Builder"] = {}
 	append(&s.types.structs["Builder"], []Strict_Field{{name = "buf", type = "[dynamic]u8", entity = -1}})
 	for &c in s.checks {
 		collect_structs(&s.types, &c)
+	}
+	for name in REFERENCE_NAMES {
+		if _, packages := foreign_kind(&s.types.outside, name); packages > 0 || s.types.own[name] {
+			s.types.kinds[name] = .Unknown // a package gives the name another meaning
+		}
 	}
 	for &c in s.checks {
 		check_declarations(s, &c)
@@ -315,6 +324,10 @@ check_declarations :: proc(s: ^Strict, c: ^Check) {
 						refuse(s, c, name.pos, "field %s: strict mode cannot follow a %s", text_of(c, name), type == "" ? "type it does not know" : type)
 					case k != .Plain && n.is_raw_union:
 						refuse(s, c, name.pos, "field %s: a #raw_union with references in it can be read as anything", text_of(c, name))
+					case n.is_raw_union && !only_numbers(&s.types, type):
+						// Plain or not, a number written next to a procedure can be called, and a type id or the tag
+						// of a union can be made up, so only parts for which any bytes will do may share their place.
+						refuse(s, c, name.pos, "field %s: a %s in a #raw_union can be made up from the other fields", text_of(c, name), type)
 					case k != .Plain && .Using in field.flags:
 						refuse(s, c, name.pos, "field %s: `using` gives what is in it two names", text_of(c, name))
 					}

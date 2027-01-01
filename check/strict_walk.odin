@@ -1474,6 +1474,12 @@ cast_value :: proc(w: ^Walker, v: Value, to: string, node: ^ast.Node, bits: bool
 		return {type = to, empty = true, at = v.at}
 	}
 	if from_kind == .Plain && to_kind == .Plain {
+		// A number made into a procedure can be called, wherever it points.
+		a, b := shape(w, v.type), shape(w, to)
+		makes_proc := strings.has_prefix(b, "proc") && !strings.has_prefix(a, "proc")
+		if makes_proc || bits && a != b && !only_numbers(&w.types, to) {
+			no(w, node, "a %s made into a %s: strict mode cannot tell what a procedure in there would be", v.type, to)
+		}
 		return plain(to)
 	}
 	is_text :: proc(t: string) -> bool {

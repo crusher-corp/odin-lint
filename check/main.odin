@@ -144,7 +144,7 @@ main :: proc() {
 
 	findings: [dynamic]Finding
 	if strict {
-		append(&findings, ..run_strict(&sem))
+		append(&findings, ..run_strict(&sem, collections))
 	}
 	if prove {
 		append(&findings, ..run_prove(&sem, fmt.aprintf("%s.prove", strings.trim_suffix(path, ".json")), prove_everything))

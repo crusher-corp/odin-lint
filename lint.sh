@@ -44,4 +44,8 @@ sem="$slot.json"
 : >"$sem" # odin leaves an old file in place when it cannot write a new one
 said="$("${ODIN:-odin}" check "$target" -no-entry-point -thread-count:4 -max-error-count:500 \
 	-export-semantics:json -export-semantics-file:"$sem" "$@" 2>&1)" || { echo "$said" >&2; exit 2; }
-"$bin" "$sem" ${LINT_ARGS:-}
+roots=()
+case " ${LINT_ARGS:-} " in *" -strict "*) # it reads the packages it does not check as well, so it has to find them
+	for arg; do case "$arg" in -collection:*) roots+=("$arg") ;; esac; done ;;
+esac
+"$bin" "$sem" ${LINT_ARGS:-} ${roots[@]+"${roots[@]}"}
