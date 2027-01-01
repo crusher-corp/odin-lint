@@ -1,6 +1,8 @@
 package ignored
 
+import "core:container/queue"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -174,4 +176,15 @@ quiet_in_tests :: proc(t: ^testing.T) {
 
 still_loud_in_tests :: proc() {
 	load() // want
+}
+
+// Out of memory in the library is left alone, as it is for `append`.
+library_memory :: proc(q: ^queue.Queue(int)) {
+	queue.init(q)
+	queue.push_back(q, 1)
+}
+
+// Reserving addresses can fail with memory to spare.
+address_space :: proc(arena: ^virtual.Arena) {
+	_ = virtual.arena_init_static(arena) // want
 }

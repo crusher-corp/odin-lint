@@ -12,12 +12,13 @@
 # Calls each procedure of the package that has a contract, or `// prove`, with made-up arguments that meet what it requires, and prints
 # the simplest ones that break something. One that needs files, the network, other programs or the like is not called:
 # FUZZ_ALLOW=files,... allows it. FUZZ_TRIES is the number of calls (5000),
-# FUZZ_SECONDS the time for them (10); making a failing call simpler gets half of it.
+# FUZZ_SECONDS the time for them (10); making a failing call simpler gets half of it. With -sanitize:address it also finds
+# reads and writes outside of an argument, and of memory that was freed, where no check of Odin looks.
 set -u
 here="$(dirname "$(realpath "$0")")"
 bin="${ODIN_LINT:-$here/build/odin-lint}"
 odin="${ODIN:-odin}"
-[ $# -gt 1 ] || { sed -n 2,15p "$0"; exit 2; }
+[ $# -gt 1 ] || { sed -n 2,16p "$0"; exit 2; }
 [ -x "$bin" ] || { echo "checked.sh: $bin is missing, run ./build.sh" >&2; exit 2; }
 [ -d "$2" ] || { echo "checked.sh: $2 is not a folder" >&2; exit 2; }
 # The full path of a folder, with the symbolic links in it: the compiler keeps them too, and takes `..` from there.
@@ -26,7 +27,7 @@ folder() {
 	CDPATH='' cd -- "$1" && pwd
 }
 command="$1"; main="$(folder "$2")" || exit 2; shift 2
-flags=(); collections=(); args=(); has_out=0; fuzz=()
+flags=(); collections=(); args=(); has_out=0; fuzz=(); sanitize=0
 [ "$command" != fuzz ] || fuzz=("-fuzz:${FUZZ_ALLOW:-}")
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -35,6 +36,7 @@ while [ $# -gt 0 ]; do
 		value="${1#-collection:}"; where="$(folder "${value#*=}")" || exit 2
 		collections+=("-collection:${value%%=*}=$where");;
 	-vet*|-warnings-as-errors|-strict-style) ;; # for the original, not for the copy
+	-sanitize:*) sanitize=1; flags+=("$1");;
 	-out:*) has_out=1; flags+=("$1");;
 	*) flags+=("$1");;
 	esac
@@ -85,11 +87,21 @@ if [ -s "$out/contracts.txt" ]; then
 fi
 
 if [ "$command" = fuzz ]; then
+	# For the line numbers in what a sanitizer reports.
+	[ $sanitize = 0 ] || printf '%s\n' "${flags[@]}" | grep -qx -e -debug || flags+=(-debug)
 	"$odin" build "$out/odin_lint_fuzz_main" -collection:checked="$out" -collection:originals=/ "${flags[@]}" \
 		${FUZZ_TRIES:+-define:FUZZ_TRIES=$FUZZ_TRIES} ${FUZZ_SECONDS:+-define:FUZZ_SECONDS=$FUZZ_SECONDS} -out:"$out/fuzz" || exit 2
 	runs="$(mktemp -d "$out/runs.XXXXXX")"; trap 'rm -rf "$runs"' EXIT
 	# A made-up length must not take all memory.
-	(ulimit -v 8000000 -c 0; exec "$out/fuzz" "$runs" </dev/null)
+	if [ $sanitize = 1 ]; then
+		# A sanitizer sets aside far more addresses than it uses, so it has to count by itself. The made-up arguments are never freed.
+		for name in ASAN_OPTIONS TSAN_OPTIONS MSAN_OPTIONS; do
+			export "$name=allocator_may_return_null=1:hard_rss_limit_mb=8000:detect_leaks=0:${!name:-}"
+		done
+		(ulimit -c 0; exec "$out/fuzz" "$runs" </dev/null)
+	else
+		(ulimit -v 8000000 -c 0; exec "$out/fuzz" "$runs" </dev/null)
+	fi
 	exit
 fi
 [ "${CHECKED_GO_ON:-0}" = 0 ] || flags+=("-define:CHECKED_GO_ON=true")

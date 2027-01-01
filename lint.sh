@@ -21,7 +21,8 @@ imports() {
 }
 case " ${LINT_ARGS:-} " in *" -strict "* | *" -prove "* | *" -prove:all "*)
 	if [ -d "$target" ]; then
-		folders=("$(realpath "$target")")
+		target="$(realpath "$target")" # the compiler exports nothing for a file named by another path
+		folders=("$target")
 		for ((i = 0; i < ${#folders[@]}; i++)); do
 			for f in "${folders[i]}"/*.odin; do
 				case "$f" in *_test.odin) ;; *) set -- "$@" "-export-semantics-for:$f" ;; esac
@@ -43,4 +44,8 @@ sem="$slot.json"
 : >"$sem" # odin leaves an old file in place when it cannot write a new one
 said="$("${ODIN:-odin}" check "$target" -no-entry-point -thread-count:4 -max-error-count:500 \
 	-export-semantics:json -export-semantics-file:"$sem" "$@" 2>&1)" || { echo "$said" >&2; exit 2; }
-"$bin" "$sem" ${LINT_ARGS:-}
+roots=()
+case " ${LINT_ARGS:-} " in *" -strict "*) # it reads the packages it does not check as well, so it has to find them
+	for arg; do case "$arg" in -collection:*) roots+=("$arg") ;; esac; done ;;
+esac
+"$bin" "$sem" ${LINT_ARGS:-} ${roots[@]+"${roots[@]}"}

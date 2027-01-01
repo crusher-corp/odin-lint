@@ -206,6 +206,8 @@ work_out :: proc(home: Home, effects: ^Call_Effects) {
 	had := c.elements
 	c.elements = true
 	defer c.elements = had
+	states := begin_states()
+	defer end_states(states)
 	run: Run
 	for place, i in param_places(c, lit) {
 		run.params[place.entity] = i
@@ -301,9 +303,13 @@ outside :: proc(f: ^Flow, place: Place) -> (seen: Place, ok: bool) {
 	run := (^Run)(f.user)
 	best := -1
 	source: Fact
-	for key, fact in f.state.facts {
-		if fact.kind >= ALIAS && len(key.path) > best && is_within(place, key) {
-			best, source = len(key.path), fact
+	for length := len(place.path); length >= 0 && best < 0; length -= 1 {
+		if !ends_step(place.path, length) {
+			continue
+		}
+		fact, has := f.state.facts[{place.entity, place.path[:length]}]
+		if has && fact.kind >= ALIAS {
+			best, source = length, fact
 		}
 	}
 	seen = place
@@ -326,8 +332,23 @@ outside :: proc(f: ^Flow, place: Place) -> (seen: Place, ok: bool) {
 }
 
 @(private = "file")
+PROBE :: 256
+
+@(private = "file")
 effect_key :: proc(kind: Effect_Kind, place: Place) -> Place {
 	return {place.entity, strings.concatenate({LETTER[kind], place.path})}
+}
+
+// The same key, for a lookup only: it stands in `buffer` unless it is too long. Nearly every call of a large program asks
+// after thousands of effects that are known already.
+@(private = "file")
+probe_key :: proc(buffer: []u8, kind: Effect_Kind, place: Place) -> Place {
+	if len(place.path) >= len(buffer) {
+		return effect_key(kind, place)
+	}
+	buffer[0] = LETTER[kind][0]
+	copy(buffer[1:], place.path)
+	return {place.entity, string(buffer[:len(place.path) + 1])}
 }
 
 // Notes an effect on a place that still has the value the caller gave it.
@@ -336,17 +357,23 @@ add :: proc(f: ^Flow, kind: Effect_Kind, place: Place, maybe := false, reset := 
 	if was_written(f, place) {
 		return
 	}
-	key := effect_key(kind, place)
-	if kind == .Uses && effect_key(.Frees, place) in f.state.facts {
+	buffer: [PROBE]u8
+	if kind == .Uses && probe_key(buffer[:], .Frees, place) in f.state.facts {
 		return
 	}
-	if kind == .Locks && effect_key(.Unlocks, place) in f.state.facts {
+	if kind == .Locks && probe_key(buffer[:], .Unlocks, place) in f.state.facts {
 		return // a helper that lets go of its caller's lock and takes it again
 	}
+	old, has := f.state.facts[probe_key(buffer[:], kind, place)]
+	known := has && !old.maybe
+	if known && (kind != .Frees || maybe) {
+		return
+	}
+	key := effect_key(kind, place)
 	if kind == .Frees && !maybe {
 		(^Run)(f.user).frees[key] = true
 	}
-	if old, has := f.state.facts[key]; has && !old.maybe {
+	if known {
 		return
 	}
 	f.state.facts[key] = {
@@ -358,9 +385,21 @@ add :: proc(f: ^Flow, kind: Effect_Kind, place: Place, maybe := false, reset := 
 
 @(private = "file")
 was_written :: proc(f: ^Flow, place: Place) -> bool {
-	for key, fact in f.state.facts {
-		if fact.kind == int(Effect_Kind.Writes) && covers({key.entity, key.path[1:]}, place) {
+	buffer: [PROBE]u8
+	key := probe_key(buffer[:], .Writes, place)
+	path := transmute([]u8)key.path
+	for length in 0 ..= len(place.path) {
+		if ends_step(place.path, length) && (Place{key.entity, key.path[:length + 1]} in f.state.facts) {
 			return true
+		}
+		// A written path that ends in "." covers what is behind a "^" there too, see `covers`.
+		if length < len(place.path) && place.path[length] == '^' {
+			path[length + 1] = '.'
+			fields := Place{key.entity, key.path[:length + 2]} in f.state.facts
+			path[length + 1] = '^'
+			if fields {
+				return true
+			}
 		}
 	}
 	return false
@@ -393,9 +432,13 @@ note_written :: proc(f: ^Flow, place: Place) {
 			fact.from = 1
 		}
 	}
-	f.state.facts[effect_key(.Writes, written)] = {
-		kind = int(Effect_Kind.Writes),
+	fact := Fact{kind = int(Effect_Kind.Writes)}
+	buffer: [PROBE]u8
+	if known, has := &f.state.facts[probe_key(buffer[:], .Writes, written)]; has {
+		known^ = fact
+		return
 	}
+	f.state.facts[effect_key(.Writes, written)] = fact
 }
 
 @(private = "file")
@@ -714,7 +757,7 @@ place_at_call :: proc(
 	return place, true
 }
 
-// The argument given for a parameter, by position or by name.
+// The argument given for a parameter, by position or by name. None for -1, which stands for a global variable.
 argument_at :: proc(
 	c: ^Check,
 	call: ^ast.Call_Expr,
@@ -724,6 +767,9 @@ argument_at :: proc(
 	arg: ^ast.Expr,
 	ok: bool,
 ) {
+	if param < 0 {
+		return
+	}
 	home := home_of(c, callee) or_return
 	names: [dynamic]string
 	for field in home.lit.type.params.list {

@@ -2,6 +2,7 @@ package odin_lint
 
 import "core:fmt"
 import "core:odin/ast"
+import "core:path/filepath"
 import "core:strings"
 
 // What a procedure of the core library does with memory.
@@ -11,13 +12,19 @@ Core_Effect :: enum {
 	Temp, // returns temporary memory
 	Write, // may grow what its first argument points to
 	Destroy, // frees what its first argument points to
+	Read, // reads its arguments, and returns only plain values
+	Close, // takes its first argument over and frees it
+	Advance, // returns the next part of the text its first argument points to, and shortens that text
 }
 
 Core_Proc :: struct {
-	name:   string,
+	name:   string, // its folder below core and its own name, not the one of a group it is in or an alias for it
 	effect: Core_Effect,
 }
 
+// Each was read, down to what it calls: none of them keeps an argument, and what it returns is what its effect says on
+// every way out. So the effect is all a caller can notice. One that returns its argument on some ways and new memory on
+// others, such as `strings.replace_all`, has no effect here and is refused.
 // The rest of the packages in TRUSTED_CORE may be called with plain values and text, when they return plain values.
 @(rodata)
 CORE_PROCS := []Core_Proc {
@@ -37,7 +44,27 @@ CORE_PROCS := []Core_Proc {
 	{"fmt.tprint", .Temp}, {"fmt.tprintln", .Temp}, {"fmt.tprintf", .Temp}, {"fmt.tprintfln", .Temp},
 	{"fmt.bprint", .Borrow}, {"fmt.bprintln", .Borrow}, {"fmt.bprintf", .Borrow}, {"fmt.bprintfln", .Borrow},
 	{"fmt.sbprint", .Write}, {"fmt.sbprintln", .Write}, {"fmt.sbprintf", .Write}, {"fmt.sbprintfln", .Write},
+	{"fmt.ctprint", .Temp}, {"fmt.ctprintf", .Temp}, {"fmt.ctprintfln", .Temp},
 	{"slice.clone", .Fresh}, {"mem.zero_slice", .Borrow},
+	{"slice.contains", .Read}, {"slice.linear_search", .Read}, {"slice.equal", .Read}, {"slice.has_prefix", .Read},
+	{"strings.builder_len", .Read}, {"strings.truncate_to_byte", .Borrow}, {"strings.truncate_to_rune", .Borrow},
+	{"strings.split_iterator", .Advance}, {"strings.split_lines_iterator", .Advance}, {"strings.fields_iterator", .Advance},
+	{"reflect.struct_tag_get", .Borrow}, {"reflect.struct_tag_lookup", .Borrow},
+	{"path/filepath.join", .Fresh}, {"path/filepath.clean", .Fresh}, {"os.join_path", .Fresh}, {"os.clean_path", .Fresh},
+	{"os.base", .Borrow}, {"os.dir", .Borrow}, {"os.stem", .Borrow}, {"os.ext", .Borrow},
+	{"os.read_entire_file_from_path", .Fresh}, {"os.read_entire_file_from_file", .Fresh},
+	{"os.get_executable_path", .Fresh}, {"os.open", .Fresh}, {"os.close", .Close}, {"os.read", .Read}, {"os.read_at", .Read},
+	{"os.write", .Read}, {"os.write_at", .Read}, {"os.write_string", .Read}, {"os.seek", .Read}, {"os.file_size", .Read},
+	{"os.flush", .Read}, {"os.sync", .Read},
+}
+
+// The name of a procedure in CORE_PROCS, "" for one that is not declared in `core`.
+@(private = "file")
+core_name :: proc(w: ^Walker, callee: Callee) -> string {
+	file := w.c.sem.entities[callee.entity].file
+	folder := filepath.dir(w.c.sem.files[file]) if file >= 0 else ""
+	core := strings.concatenate({w.types.outside.root, "/core"})
+	return fmt.aprintf("%s.%s", folder[len(core) + 1:], callee.name) if is_below(folder, core) else ""
 }
 
 // Argument `i` of a call, whatever way it was written.
@@ -88,7 +115,17 @@ call_values :: proc(w: ^Walker, call: ^ast.Call_Expr, want: string) -> []Value {
 		return one(plain("int"))
 	}
 	e := &c.sem.entities[callee.entity]
+	if !one_meaning(w, called) {
+		return results_plain(w, callee.type)
+	}
 	if e.kind == .Builtin {
+		// What a builtin does is known by its name, and the checked code can give it another: `min :: intrinsics.mem_zero`.
+		for other in w.checks {
+			if other.exported.file == e.file {
+				no(w, call, "%s is another name for a builtin: call it by its own", callee.called)
+				return one(plain("int"))
+			}
+		}
 		return builtin_values(w, call, callee, want)
 	}
 	if e.kind != .Procedure {
@@ -147,6 +184,16 @@ results_bound :: proc(w: ^Walker, call: ^ast.Call_Expr, type: string, args: []Ar
 		if to, found := bound[name]; found {
 			v.type = to
 			v.static = kind(w, to) != .Plain
+		} else {
+			// "$[LANES]E" and "#simd[LANES]E"
+			lanes := strings.trim_prefix(name, "#simd")
+			if !strings.has_prefix(lanes, "[") || strings.has_prefix(lanes, "[]") {
+				continue
+			}
+			if to, found = bound[strings.trim_prefix(element_type(lanes), "$")]; found {
+				v.type = fmt.aprintf("%s%s", name[:len(name) - len(element_type(lanes))], to)
+				v.static = kind(w, v.type) != .Plain
+			}
 		}
 	}
 	return results
@@ -170,7 +217,9 @@ bind :: proc(w: ^Walker, bound: ^map[string]string, pattern, type: string) {
 		}
 		pattern = pattern[slash + 1:]
 	}
-	if strings.has_prefix(pattern, "matrix[") {
+	if strings.has_prefix(pattern, "#simd[") {
+		bind(w, bound, element_type(pattern[len("#simd"):]), element_type(strings.trim_prefix(shape(w, type), "#simd")))
+	} else if strings.has_prefix(pattern, "matrix[") {
 		bind(w, bound, element_type(pattern[len("matrix"):]), element_type(strings.trim_prefix(shape(w, type), "matrix")))
 	} else if strings.has_prefix(pattern, "[") {
 		bind(w, bound, element_type(pattern), element_type(shape(w, type)))
@@ -194,20 +243,54 @@ is_temp :: proc(w: ^Walker, e: ^ast.Expr) -> bool {
 	return is_context
 }
 
+// The value of argument `k`. In `f(g(), x)` all results of `g` are arguments, unless it may be called without its last
+// one, which the semantics do not tell. Every argument after the first result would be taken for another, so this is
+// refused, except where the second result cannot be an argument: nothing is left for it, or not the right type.
+@(private = "file")
+argument_value :: proc(w: ^Walker, call: ^ast.Call_Expr, k: int, arg: ^ast.Expr, want: string, params: []string) -> Value {
+	given := values_of(w, arg, want)
+	if len(given) < 2 {
+		return given[0] if len(given) > 0 else {}
+	}
+	spread := len(given) > 2 || kind(w, given[1].type) != .Plain
+	if k + 1 < len(call.args) && len(call.args) < len(params) {
+		next := shape(w, params[k + 1])
+		refers := strings.has_prefix(next, "^") || strings.has_prefix(next, "[]") || next == "string" || next == "Allocator"
+		spread ||= !refers
+	}
+	if spread {
+		no(w, arg, "strict mode cannot tell which arguments the results of this call are")
+	}
+	return given[0]
+}
+
+// The types of the parameters in the type of a procedure.
+@(private = "file")
+params_in :: proc(type: string) -> []string {
+	open := strings.index_byte(type, '(')
+	close := open < 0 ? -1 : matching_paren(type, open)
+	return split_types(type[open + 1:close]) if close >= 0 && close < len(type) else nil
+}
+
 // The arguments in the order they were written, `context.temp_allocator` left out.
 @(private = "file")
 plain_arguments :: proc(w: ^Walker, call: ^ast.Call_Expr) -> (args: []Argument, temp: bool) {
 	list: [dynamic]Argument
-	for arg in call.args {
+	params := params_in(type_of(w.c, call.expr))
+	for arg, k in call.args {
 		value := arg
+		want := params[k] if k < len(params) else "" // what a `{a, b}` is
 		if pair, is_pair := arg.derived.(^ast.Field_Value); is_pair {
-			value = pair.value
+			value, want = pair.value, ""
+		}
+		if strings.contains_any(want, "$.") {
+			want = ""
 		}
 		if is_temp(w, value) {
 			temp = true
 			continue
 		}
-		append(&list, Argument{value, value_of(w, value), true})
+		append(&list, Argument{value, argument_value(w, call, k, value, want, params), true})
 	}
 	for a in list {
 		still_good(w, a.value, a.node)
@@ -227,6 +310,65 @@ call_unknown :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> []Valu
 		}
 	}
 	return out
+}
+
+// `volatile_load(p)`, `atomic_add(p, x)` and the like read or write one value through a pointer, as `p^` does, and keep
+// nothing. So they are safe where `p^` is, as long as that value holds no reference: one stored here would get no owner.
+@(private = "file")
+through_memory :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> (out: []Value, ok: bool) {
+	if len(call.args) == 0 || is_type_expr(w.c, call.args[0]) {
+		return
+	}
+	for arg in call.args {
+		if _, is_pair := arg.derived.(^ast.Field_Value); is_pair {
+			return
+		}
+	}
+	to := value_of(w, call.args[0])
+	pointer := shape(w, to.type)
+	if !strings.has_prefix(pointer, "^") || kind(w, pointer[1:]) != .Plain {
+		return
+	}
+	for arg in call.args[1:] {
+		if kind(w, value_of(w, arg, pointer[1:]).type) != .Plain {
+			return
+		}
+	}
+	still_good(w, to, call.args[0])
+	for root in to.roots {
+		check_alive(w, root, call.args[0], false)
+	}
+	if strings.contains(callee.name, "compare_exchange") {
+		out = make([]Value, 2)
+		out[1] = plain("bool")
+	} else {
+		out = make([]Value, 1)
+	}
+	out[0] = plain(pointer[1:])
+	return out, true
+}
+
+// The procedures on vectors that touch memory take a pointer, or a vector of them. Every other one computes its result
+// from its arguments alone, so when those hold no reference the result holds none either.
+@(private = "file")
+lanes_value :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> (out: Value, ok: bool) {
+	name := strings.trim_prefix(callee.name, "simd_")
+	if name == "deinterleave" || len(call.args) == 0 { 	// it returns several
+		return
+	}
+	types: [dynamic]string
+	for arg in call.args {
+		type := written_type(w.c, arg) if is_type_expr(w.c, arg) else value_of(w, arg).type
+		if kind(w, type) != .Plain {
+			return
+		}
+		append(&types, type)
+	}
+	type := types[1] if name == "select" && len(types) > 1 else types[0]
+	if name == "extract" || strings.has_prefix(name, "reduce_") {
+		type = element_type(strings.trim_prefix(shape(w, type), "#simd"))
+	}
+	return plain(type), true
 }
 
 @(private = "file")
@@ -265,8 +407,29 @@ builtin_values :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee, want: s
 		}
 		return one(plain(type if type != "" else "int"))
 	}
+	if strings.has_prefix(callee.name, "volatile_") || strings.has_prefix(callee.name, "atomic_") || strings.has_prefix(callee.name, "unaligned_") || strings.has_prefix(callee.name, "non_temporal_") {
+		if out, ok := through_memory(w, call, callee); ok {
+			return out
+		}
+	} else if callee.pkg == "simd" || strings.has_prefix(callee.name, "simd_") {
+		if out, ok := lanes_value(w, call, callee); ok {
+			return one(out)
+		}
+	}
 	no(w, call, "strict mode does not follow %s", callee.called)
 	return one(plain("int"))
+}
+
+// All that a procedure given `v` can return a borrow of: what it points into and, when there are references in that, what
+// those point into.
+@(private = "file")
+reached_by :: proc(w: ^Walker, v: Value) -> []Spot {
+	t := shape(w, v.type)
+	inner := strings.trim_prefix(t, "^") if strings.has_prefix(t, "^") else element_type(t)
+	if t == "string" || t == "cstring" || inner != "" && kind(w, inner) == .Plain {
+		return v.roots
+	}
+	return through_views(w, at_paths(v.roots, "*"))
 }
 
 // The places a parameter's place stands for at a call.
@@ -293,7 +456,8 @@ call_strict :: proc(w: ^Walker, call: ^ast.Call_Expr, p: ^Strict_Proc, type, wan
 	rest: [dynamic]Value // of a variadic parameter
 	temp: bool
 	next: int
-	for arg in call.args {
+	params := params_in(type)
+	for arg, at in call.args {
 		value := arg
 		i := next
 		if pair, is_pair := arg.derived.(^ast.Field_Value); is_pair {
@@ -312,7 +476,7 @@ call_strict :: proc(w: ^Walker, call: ^ast.Call_Expr, p: ^Strict_Proc, type, wan
 		}
 		if i < len(args) && p.params[i].variadic && call.ellipsis.pos.offset == 0 {
 			next = i
-			append(&rest, value_of(w, value, element_type(p.params[i].type)))
+			append(&rest, argument_value(w, call, at, value, element_type(p.params[i].type), params))
 			args[i] = {value, {}, true}
 			continue
 		}
@@ -320,7 +484,7 @@ call_strict :: proc(w: ^Walker, call: ^ast.Call_Expr, p: ^Strict_Proc, type, wan
 			no(w, call, "strict mode cannot match the arguments of %s", p.name)
 			return results_plain(w, type)
 		}
-		v := value_of(w, value, p.params[i].type)
+		v := argument_value(w, call, at, value, p.params[i].type, params)
 		if v.empty {
 			v.type = p.params[i].type
 		}
@@ -333,7 +497,10 @@ call_strict :: proc(w: ^Walker, call: ^ast.Call_Expr, p: ^Strict_Proc, type, wan
 			continue
 		}
 		if p.params[i].variadic && len(rest) > 0 {
-			id := node_var(w, a.node, true)
+			for v in rest {
+				still_good(w, v, a.node) // one argument can free what an earlier one points into
+			}
+			id := node_var(w, call, true)
 			var := declare(w, id)
 			a.value = {
 				type = p.params[i].type,
@@ -368,7 +535,7 @@ call_strict :: proc(w: ^Walker, call: ^ast.Call_Expr, p: ^Strict_Proc, type, wan
 				}
 				places := e.var == TEMP.var ? held_place(e) : at_call(w, args[e.var].value, e.path)
 				for place in places {
-					for root in a.value.roots {
+					for root in through_views(w, a.value.roots) {
 						if r, _ := relate(place, root); r != .Apart {
 							no(w, a.node, "%s changes %s, which argument %d also reaches", p.name, name_of(w, place), j + 1)
 							break effects
@@ -404,6 +571,7 @@ call_strict :: proc(w: ^Walker, call: ^ast.Call_Expr, p: ^Strict_Proc, type, wan
 					v.roots = union_places(v.roots, root.path == "" ? args[root.var].value.src : at_call(w, args[root.var].value, root.path))
 				}
 			}
+			v.roots = through_views(w, v.roots)
 			v.static = r.static || len(v.roots) == 0
 		case r.static:
 			v.static = true
@@ -641,7 +809,7 @@ runtime_values :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee, want: s
 			}
 			append(&values, v)
 		}
-		still_good(w, held, args[0])
+		still_good(w, held, args[0], false)
 		for v, i in values {
 			still_good(w, v, args[i + 1])
 			if owns {
@@ -687,12 +855,41 @@ runtime_values :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee, want: s
 	return results_plain(w, callee.type)
 }
 
+// `split_iterator(&text, sep)` and the like: what they return, and what is left in `text`, are both parts of what `text`
+// was. That is a borrow of the same memory, so only the result needs roots. It must be a local that borrows: an owner
+// would lose the start of its memory, which is what has to be freed.
+@(private = "file")
+next_part :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> []Value {
+	results := results_plain(w, callee.type)
+	for arg in call.args[1:] {
+		_ = still_good(w, value_of(w, arg), arg)
+	}
+	text: Value
+	if unary, is_unary := ast.unparen_expr(call.args[0]).derived.(^ast.Unary_Expr); is_unary && unary.op.kind == .And {
+		if name, is_name := ast.unparen_expr(unary.expr).derived.(^ast.Ident); is_name {
+			v, is_local := w.s.vars[entity_at(w.c, name.pos.offset)]
+			text = value_of(w, name)
+			if is_local && !v.owned && !v.by_ref && len(text.src) == 0 && !text.fresh && still_good(w, text, name) {
+				results[0].roots, results[0].static = text.roots, text.static
+				results[0].at = len(w.events)
+				return results
+			}
+		}
+	}
+	no(w, call.args[0], "strict mode follows %s only for a local variable that borrows its text", callee.name)
+	return results
+}
+
 @(private = "file")
 core_values :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> []Value {
 	name := fmt.aprintf("%s.%s", callee.pkg, callee.called)
+	in_core := core_name(w, callee)
 	for entry in CORE_PROCS {
-		if entry.name != name && entry.name != fmt.aprintf("%s.%s", callee.pkg, callee.name) {
+		if entry.name != in_core {
 			continue
+		}
+		if entry.effect == .Advance {
+			return next_part(w, call, callee)
 		}
 		if entry.effect == .Write || entry.effect == .Destroy {
 			results := results_plain(w, callee.type)
@@ -711,7 +908,7 @@ core_values :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> []Value
 					}
 				}
 			}
-			still_good(w, held, call.args[0])
+			still_good(w, held, call.args[0], false)
 			for p in places {
 				check_alive(w, p, call, true)
 				if change(w, p, call, "freed" if entry.effect == .Destroy else "written to") && entry.effect == .Destroy {
@@ -725,8 +922,16 @@ core_values :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> []Value
 		}
 		args, temp := plain_arguments(w, call)
 		results := results_bound(w, call, callee.type, args)
-		if (name == "slice.clone" || name == "mem.zero_slice") && len(args) > 0 && kind(w, element_type(shape(w, args[0].value.type))) != .Plain {
+		if (in_core == "slice.clone" || in_core == "mem.zero_slice") && len(args) > 0 && kind(w, element_type(shape(w, args[0].value.type))) != .Plain {
 			no(w, call, "strict mode follows %s only for elements that own nothing", name)
+		}
+		if entry.effect == .Close {
+			// As with `free`. A file that is also in another place is refused there: this one was its owner.
+			if len(call.args) != 1 || len(args) != 1 {
+				no(w, call, "strict mode does not know %s used this way", name)
+			} else {
+				take(w, args[0].value, args[0].node, "closed")
+			}
 		}
 		for &v in results {
 			if kind(w, v.type) == .Plain {
@@ -734,7 +939,7 @@ core_values :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> []Value
 			}
 			#partial switch entry.effect {
 			case .Fresh:
-				if name == "slice.clone" && len(args) > 0 {
+				if in_core == "slice.clone" && len(args) > 0 {
 					v.type = fmt.aprintf("[]%s", element_type(shape(w, args[0].value.type)))
 				}
 				v = allocated(w, v.type, temp)
@@ -746,12 +951,18 @@ core_values :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> []Value
 					v.roots = args[0].value.roots
 					v.static = args[0].value.static
 				}
+			case:
+				no(w, call, "strict mode does not know who owns what %s returns", name)
 			}
 		}
 		return results
 	}
 	args, _ := plain_arguments(w, call)
 	results := results_bound(w, call, callee.type, args)
+	if w.types.outside.root == "" {
+		no(w, call, "strict mode cannot find the library that %s comes from", name)
+		return results
+	}
 	trusted := w.trusted[callee.pkg]
 	if strings.contains(callee.type, "rawptr") || strings.contains(callee.type, "[^]") {
 		no(w, call, "%s takes or returns memory of no known size", name)
@@ -778,7 +989,7 @@ core_values :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> []Value
 		}
 		v.static = true
 		for a in args {
-			v.roots = union_places(v.roots, a.value.roots)
+			v.roots = union_places(v.roots, reached_by(w, a.value))
 			v.static &&= len(a.value.roots) == 0
 		}
 	}

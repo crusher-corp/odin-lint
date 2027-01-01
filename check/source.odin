@@ -23,19 +23,23 @@ Proc :: struct {
 	name: string, // "" for a literal with no name
 	lit:  ^ast.Proc_Lit,
 	at:   int, // offset of the name, -1 when it has none
+	test: bool, // marked `@(test)`
 }
 
-// What a rule gets: one parsed file and what the compiler knows about its names.
+// What a rule gets: one parsed file, or all of a package joined, and what the compiler knows about its names.
 Check :: struct {
 	sem:      ^tf.Semantics,
 	exported: ^tf.Exported_File,
 	file:     ^ast.File,
 	procs:    []Proc,
+	diverging: map[string]bool, // the names of those that never return
 	ignores:  map[int][dynamic]string, // line to the rules silenced there
 	rule:     string,
 	findings: [dynamic]Finding,
 	lines:    []int, // the offset each line starts at
 	elements: bool, // places may lie inside lists, see elements.odin
+	parts:    []Part, // the files this was joined from, see joined.odin
+	globals:  map[i32]bool, // what shared_is_global found
 }
 
 // Whether file number `file` of the program is in the directory of this one.
@@ -66,6 +70,11 @@ load_file :: proc(sem: ^tf.Semantics, exported: ^tf.Exported_File) -> (c: Check,
 		lines    = line_starts(file.src),
 	}
 	c.procs = collect_procs(file)
+	for p in c.procs {
+		if p.lit.type.diverging {
+			c.diverging[p.name] = true
+		}
+	}
 	collect_ignores(&c)
 	return c, true
 }
@@ -74,6 +83,7 @@ collect_procs :: proc(file: ^ast.File) -> []Proc {
 	Collector :: struct {
 		procs: [dynamic]Proc,
 		names: map[^ast.Proc_Lit]^ast.Ident,
+		tests: map[^ast.Proc_Lit]bool,
 	}
 	visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		if node == nil {
@@ -90,13 +100,14 @@ collect_procs :: proc(file: ^ast.File) -> []Proc {
 				if name, is_ident := n.names[i].derived.(^ast.Ident); is_ident {
 					collector.names[lit] = name
 				}
+				collector.tests[lit] = is_test(n)
 			}
 		case ^ast.Proc_Lit:
 			if n.body != nil {
 				name := collector.names[n]
 				append(
 					&collector.procs,
-					Proc{name == nil ? "" : name.name, n, name == nil ? -1 : name.pos.offset},
+					Proc{name == nil ? "" : name.name, n, name == nil ? -1 : name.pos.offset, collector.tests[n]},
 				)
 			}
 		}
@@ -137,6 +148,13 @@ collect_ignores :: proc(c: ^Check) {
 
 // Reports once for each rule and position, unless the line is marked with an ignore comment.
 report :: proc(c: ^Check, pos: tokenizer.Pos, format: string, args: ..any) {
+	if len(c.parts) > 0 {
+		part, own := part_at(c, pos.offset), pos
+		own.offset -= part.base
+		part.rule = c.rule
+		report(part.c, own, format, ..args)
+		return
+	}
 	for rule in c.ignores[pos.line] {
 		if rule == c.rule {
 			return
@@ -154,6 +172,10 @@ report :: proc(c: ^Check, pos: tokenizer.Pos, format: string, args: ..any) {
 }
 
 line_of :: proc(c: ^Check, offset: int) -> int {
+	if len(c.parts) > 0 {
+		part := part_at(c, offset)
+		return line_of(part.c, offset - part.base)
+	}
 	at, is_start := slice.binary_search(c.lines, offset)
 	return is_start ? at + 1 : at
 }
@@ -267,7 +289,8 @@ element_type :: proc(type: string) -> string {
 }
 
 is_pointer :: proc(type: string) -> bool {
-	return strings.has_prefix(type, "^") || strings.has_prefix(type, "[^]") || type == "rawptr"
+	plain := strings.trim_prefix(type, "$") // the result of a generic procedure is written `$^E`
+	return strings.has_prefix(plain, "^") || strings.has_prefix(plain, "[^]") || plain == "rawptr"
 }
 
 Callee :: struct {

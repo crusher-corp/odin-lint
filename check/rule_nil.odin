@@ -14,7 +14,8 @@ Followed means here, or in a procedure of the package that follows it on every w
 fact, and so does passing the pointer to a procedure, as the check may be there.
 
 Does not see: a variable that only some paths set, as the program may know which, and a field of a struct that another
-procedure filled.
+procedure filled. In a `@(test)` only what was never set is reported: following nil fails the test, as it should.
+In `p := find(a)` and then `if p == nil {p = find(b)}`, `b` is taken as a default that is always there.
 */
 package odin_lint
 
@@ -33,6 +34,8 @@ Nil_Run :: struct {
 	addressed: map[Place]map[Place]Fact, // what was known of `x` and its fields when `&x` was taken
 	exposed:   map[i32]bool, // variables whose address was taken: anyone may set them
 	loops:     []Loop_Span,
+	fallbacks: []Fallback,
+	test:      bool, // the procedure is a test: following nil there fails it, which is what a test is for
 	uses:      bool, // the procedure has a `using`, so fields can be set by their bare names
 	returned:  ^string, // when the run is there to find out why the result can be nil
 }
@@ -40,7 +43,9 @@ Nil_Run :: struct {
 rule_nil :: proc(c: ^Check) {
 	for p in c.procs {
 		if !is_inactive(c, p.lit) {
-			run: Nil_Run
+			run := Nil_Run {
+				test = p.test,
+			}
 			run_nil(c, p.lit, &run)
 		}
 	}
@@ -48,6 +53,7 @@ rule_nil :: proc(c: ^Check) {
 
 run_nil :: proc(c: ^Check, lit: ^ast.Proc_Lit, run: ^Nil_Run) {
 	run.loops = loops_of(lit)
+	run.fallbacks = fallbacks_of(c, lit)
 	run.uses = strings.contains(text_of(c, lit), "using ")
 	f := Flow {
 		c        = c,
@@ -75,7 +81,7 @@ nil_event :: proc(f: ^Flow, e: Event) {
 		if e.rhs == nil || !is_pointer(type_of(f.c, e.node)) {
 			return
 		}
-		if cause := nil_source(f, e.rhs); cause != "" {
+		if cause := nil_source(f, e.rhs); cause != "" && !is_fallback(f, e) {
 			f.state.facts[e.place] = Fact{at = e.rhs.pos.offset}
 		}
 	case .Read:
@@ -137,10 +143,13 @@ nil_why :: proc(f: ^Flow, fact: Fact) -> string {
 
 // Why a value can be nil, "" when it cannot or this does not know.
 nil_source :: proc(f: ^Flow, value: ^ast.Expr) -> (cause: string) {
+	if (^Nil_Run)(f.user).test {
+		return
+	}
 	#partial switch e in ast.unparen_expr(value).derived {
 	case ^ast.Call_Expr:
 		callee, ok := callee_of(f.c, e)
-		if !ok {
+		if !ok || is_end_of_appended(f, callee, e) {
 			return
 		}
 		several: bool

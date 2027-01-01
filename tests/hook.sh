@@ -158,6 +158,18 @@ expect "need broken from another file" block "a.odin:5:" "$work/needs/b.odin"
 printf 'package a\n\n// never: files\nstep :: proc() -> int {\n\treturn below()\n}\n' >"$work/needs/a.odin"
 expect "never broken from another file" block "a.odin:5:" "$work/needs/b.odin"
 
+project race
+printf 'package a\n\nimport "core:thread"\n\nmain :: proc() {\n\tt := thread.create_and_start(work)\n\ttotal += 1\n\tthread.destroy(t)\n}\n' >"$work/race/a.odin"
+printf 'package a\n\ntotal: int\n\nwork :: proc() {\n}\n' >"$work/race/b.odin"
+git -C "$work/race" add .
+git -C "$work/race" -c user.name=t -c user.email=t@example.invalid commit -qm race
+expect "thread that shares nothing" silent "" "$work/race/b.odin"
+printf 'package a\n\ntotal: int\n\nwork :: proc() {\n\ttotal += 1\n}\n' >"$work/race/b.odin"
+expect "race with another file" block "a.odin:7:" "$work/race/b.odin"
+git -C "$work/race" -c user.name=t -c user.email=t@example.invalid commit -qam "an old race"
+printf '// A comment.\n' >>"$work/race/b.odin"
+expect "old race left alone" silent "" "$work/race/b.odin"
+
 echo "text" >"$work/x.md"
 expect "not an Odin file" silent "" "$work/x.md"
 expect "file is gone" silent "" "$work/gone.odin"

@@ -67,23 +67,33 @@ names and types from the compiler.
 - `values`: a value that is certainly wrong where it is used: read before it was set, an index past the end, the -1 of a
   search used as an index, a length out of a packet that nobody checked.
 - `ignored`: an error or ok flag that a statement drops, or an error dropped with `_` and no
-  comment saying why.
+  comment saying why. An `Allocator_Error` from a library procedure is left out, except from `core:mem/virtual`.
 - `nil`: a pointer followed before anything looked at it, when it came from a procedure with a
   `return nil`, or from `&m[key]` on a map that may not have the key. A procedure of `core:` or another package counts
   too, also when it only returns what another one there gave it: `thread.create` is nil when the system refuses a thread.
+  Not in `@(test)` procedures, where a nil pointer only fails the test.
 - `needs`: a procedure that touches more than the comment above it allows, see [Needs](#needs).
 - `must`: a file, socket, thread or anything else with an opener that is still open when nobody can close it any more,
   see [Must close](#must-close).
+- `logic`: code that is legal but nearly never meant. The same thing on both sides of an operator, twice in a condition
+  or in both branches. A comparison that always comes out the same, a shift by the whole width. A loop that never ends or
+  never takes a second turn. A copied line in which one name was not changed, two arguments in each other's place, a
+  format with more or fewer verbs than arguments. It reads how the code is written and does not know what it should
+  compute, so a wrong formula passes.
 
 `leak` stays silent where it cannot be sure: most memory kept in fields or elements, a free under a
-condition, procedures that may run with another `context.allocator`, and `main`. An allocator set
+condition, procedures that may run with another `context.allocator`, memory lost right before `os.exit`, and `main`.
+An allocator set
 by another package is not seen, so code meant for an arena can be reported.
 It can also be wrong where two conditions always go together and it does not know that.
 
 `freed`, `stale`, `leak`, `nil` and `values` look into the procedures a call reaches, as long as they are in the same
 package. So they know that `kill_boss(&level)` frees `level.boss`, or that `spawn(&world)` may move `world.items`. What a
-procedure of another package does to its arguments is mostly unknown, and then they stay silent. `shared` follows threads within one
-file, and the order of locks through the package.
+procedure of another package does to its arguments is mostly unknown, and then they stay silent. `shared` follows threads, and
+the order of locks, through the files of one package too.
+
+In a very large package `shared` leaves out the longest ways through the program, and says nothing about them. If the linter
+would need more than 4 GB of memory it stops, says so and exits with status 2.
 
 ### Loops that change their list
 
@@ -194,6 +204,14 @@ first. To accept a line, put `// lint:ignore needs: reason` above it, as for `//
 On 2027-01-01 the rules above, without `values`, read about 330 real packages, Odin's own and private ones. Compared with
 the version before, they report about 100 more lines, most of them leaks. Those in Odin's own packages are in `net`,
 `encoding/base64`, `text/regex`, `odin/parser` and `thread`.
+
+On 2027-01-01 `logic` read about 600 packages, Odin's own in two versions and private ones, and reported 12 lines, all
+real bugs or worth changing. Its first version reported 570 lines, nearly all of them fine, and was narrowed on these same
+packages. So 12 out of 12 says little about code it has not seen. On 43 packages from public repositories that nobody had
+narrowed it on, it reported 17 lines: 13 were real or worth changing, 2 of them plain bugs, and 4 were wrong, all in the
+form for loops that end in their first round. That form now asks for more, and the 4 are gone. Most forms found nothing
+outside their own tests. It makes a check about 4% slower.
+
 A rule for narrowing casts was written and left out (2026-12-22): it found its planted cases, but
 289,000 lines of real code gave 150 findings, and two random samples, 25 and 12, held no bug.
 
@@ -219,17 +237,21 @@ see:
 | `// trusted: reason` | an import | its procedures only borrow what they are given |
 | `// unsafe: reason` | a line, or the one above | the programmer vouches for it |
 
-Results so far. Refused counts the lines of the package itself, not of packages it imports:
+Results so far, measured 2027-01-01. Refused counts the lines of the package itself, not of packages it imports.
+"Before" is strict mode as it was a day earlier, run on the same source:
 
-| Package | Lines without tests | Refused | Marks needed |
-|---|---|---|---|
-| Ballistics library | 1,162 | 0 | 0 |
-| Network code: who sees what | 757 | 4 | 5, one of them on an import |
-| Network code: sockets | 1,630 | 169 | not tried |
-| Network code: encoding | 7,639 | 625 | not tried |
-| Game effects library | 2,880 | 0 | 0 |
-| Animation helper | 182 | 0 | 0 |
-| `check/`, this checker | 9,643 | 1,895 | not tried |
+| Package | Lines without tests | Refused before | Refused now | Marks needed |
+|---|---|---|---|---|
+| Ballistics library | 520 | 0 | 0 | 0 |
+| Network code: who sees what | 776 | 4 | 4 | 5, one of them on an import |
+| Network code: sockets | 1,966 | 190 | 147 | not tried |
+| Network code: encoding | 8,338 | 702 | 695 | not tried |
+| Game effects library, 7 packages | 3,482 | 0 | 0 | 0 |
+| Animation helper | 183 | 0 | 0 | 0 |
+| `check/`, this checker | 36,079 | 7,639 | 7,528 | not tried |
+| `core:encoding`, 16 packages that ran before | 17,325 | 2,324 | 1,943 | not tried |
+| `core:encoding/json` | 5,310 | crashed | 919 | not tried |
+| All 445 folders that ran before and now | 621,177 | 78,141 | 50,103 | not tried |
 
 It suits code that computes on its own data. Code that talks to the system, casts pointers or leans on a large
 library gets too many refusals to be worth it yet.
@@ -240,12 +262,18 @@ Limits:
 - It does not cover leaks, races, overflow (see below), nil, a bad index, or freeing with another allocator than the
   one that allocated. Nil and a bad index stop the program.
 - `_test.odin` files are not checked.
-- It is known to crash on one large package. The other parts are not affected.
+- Strict mode used to crash on 26 of 663 folders it was run on. It now gets through all of them. A name or a construct
+  it does not know is refused.
+- A folder in which the compiler finds no file for this system is an error, not a clean result.
 - Packages imported by a relative path are checked along with the one named, and what is refused in them is reported
   too. A `// trusted` mark on the import leaves a package out. A short list of core packages (`TRUSTED_CORE` in
   `check/strict.odin`) can be used for the calls it knows to be harmless; any other import, such as one from a
   collection, needs the mark.
-- Types are told apart by name only. Two packages that use the same names in a circle are refused.
+- Types are told apart by name only. When two packages in reach have a type of the same name and one of the two holds
+  references, values of it can be refused. Two packages that use the same names in a circle are refused too.
+- For a package it does not check, it reads the type declarations of the files for this system only.
+- Another name for a builtin (`imag :: builtin.imag`) is refused where it is called.
+- A write to read-only memory, such as a string literal turned into a `[]u8`, is not reported. It stops the program.
 - A slice stored in a struct counts as handed over for good. A procedure that keeps the caller's slice cannot be
   called twice with the same one from strict code.
 - `tests/strict/limits/` has other right code that it refuses.
@@ -318,6 +346,9 @@ the same one. The same code gets the same calls each time.
 - Nor is one that takes a procedure, a `rawptr`, an `any` or a raw union. Each one that is not called is named.
 - `FUZZ_TRIES=50000` makes more calls. A procedure stops after 10 seconds, and says so;
   `FUZZ_SECONDS=60` gives it more, as on a slow or busy machine.
+- With `-sanitize:address` it also finds what no check of Odin sees: a `mem.copy` or a pointer that goes past the end of
+  an argument, and memory used after it was freed. Each call is slower, so give it `FUZZ_SECONDS=60`. It says nothing
+  about the right procedures of the prover's corpus either.
 
 No finding is no proof. On the corpus of the prover it finds 93 of the 124 procedures with a planted fault, and nothing in
 the 142 right ones that it can call. What it misses are mostly procedures that take a procedure, and faults that need a
@@ -395,6 +426,8 @@ For every input that meets the `requires`, a proved procedure
 
 ### What it does not cover
 
+- What happens inside a library procedure. `slice.last` needs a slice that is not empty and `mem.copy` needs a length that
+  fits, but those procedures have no contract, so a proof does not check it.
 - That a loop without a `decreases` ends. `-prove:all` tries to show it from the condition of the loop, and lists those
   where it cannot. Most of them do end, so this is no finding.
 - That a procedure that calls itself ever stops doing so.
@@ -498,8 +531,9 @@ Collections come from an `ols.json` above the file. One that is not listed there
 `wire:codec` is `wire/codec`, or else `codec`, in the nearest of them that has every package the file imports from
 `wire`. If there is none, the hook reports that it could not check the file.
 
-`odin-check.sh` reports findings on changed lines only, except for `needs`: there a change in one file can break the
-comment in another, so it reads the whole package and shows all of them.
+`odin-check.sh` reports findings on changed lines only, with two exceptions. A change in one file can break a `needs` comment
+in another, so it reads the whole package and shows all of them. It shows a race when either side is on a changed line, and
+reads the whole package when a file of it imports `core:thread`.
 
 If a package has contracts, `odin-check.sh` also proves them, in at most 20 seconds (`ODIN_PROVE_TIMEOUT`). Without z3, or
 when the time is up, it says so and lets the edit pass.

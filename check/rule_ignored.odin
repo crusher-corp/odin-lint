@@ -143,7 +143,6 @@ ignored_visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 	return v
 }
 
-@(private = "file")
 is_test :: proc(decl: ^ast.Value_Decl) -> bool {
 	for attribute in decl.attributes {
 		for elem in attribute.elems {
@@ -183,7 +182,7 @@ ignored_statement :: proc(w: ^Walk, stmt: ^ast.Expr_Stmt) {
 		return
 	}
 	kind, type, callee := judge(w.c, call)
-	if kind == .None || is_exempt(w, call, callee) {
+	if kind == .None || is_exempt(w, call, callee) || is_library_allocation(w.c, callee, type) {
 		return
 	}
 	report(
@@ -347,11 +346,12 @@ is_exempt :: proc(w: ^Walk, call: ^ast.Call_Expr, callee: Callee) -> bool {
 	return false
 }
 
-// `keys, _ := slice.map_keys(m)`: running out of memory in the library is customarily left alone.
+// `keys, _ := slice.map_keys(m)` and `queue.push_back(&q, x)`: running out of memory in the library is customarily left
+// alone, as it is for `append`. Not for `virtual`: it reserves address space, which fails on machines with memory to spare.
 @(private = "file")
 is_library_allocation :: proc(c: ^Check, callee: Callee, type: string) -> bool {
 	e := entity(c, callee.entity) or_else nil
-	if type != "Allocator_Error" || e == nil || e.file < 0 {
+	if type != "Allocator_Error" || callee.pkg == "mem_virtual" || e == nil || e.file < 0 {
 		return false
 	}
 	return strings.has_prefix(c.sem.files[e.file], ODIN_ROOT)

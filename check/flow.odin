@@ -11,7 +11,10 @@ rule does not know stays silent. What a called procedure of the package does is 
 */
 package odin_lint
 
+import "core:mem"
+import "core:mem/virtual"
 import "core:odin/ast"
+import "core:os"
 import "core:strings"
 
 // A variable, or a field reached from one by name: `p` is {p, ""}, `s.buf` is {s, ".buf"}, `p^` is {p, "^"}.
@@ -182,6 +185,17 @@ is_within :: proc(inner, outer: Place) -> bool {
 	)
 }
 
+// Whether `path[:length]` can be the path of a place that `path` is within, see `is_within`.
+ends_step :: proc(path: string, length: int) -> bool {
+	switch {
+	case length == len(path):
+		return true
+	case length > 0 && (path[length - 1] == '.' || path[length - 1] == '['):
+		return true
+	}
+	return strings.index_byte(".^#[", path[length]) >= 0
+}
+
 forget :: proc(state: ^State, place: Place) {
 	gone: [dynamic]Place
 	for key in state.facts {
@@ -194,13 +208,46 @@ forget :: proc(state: ^State, place: Place) {
 	}
 }
 
+// Holds the copies of states. They are most of what a run allocates and no walk needs those of another, so the walks
+// that run inside one another give theirs back, see `work_out`.
+the_states: virtual.Arena
+
+// Copies in `the_states` that no path needs any more, for `clone_state` to use again. A large procedure makes tens of
+// thousands of copies and needs a few dozen at a time.
+spare_states: [dynamic]State
+
+// A walk that runs inside another, or whose states nobody reads once it is over. `end_states` gives back all it copied.
+State_Mark :: struct {
+	memory: virtual.Arena_Temp,
+	spare:  [dynamic]State,
+}
+
+begin_states :: proc() -> State_Mark {
+	mark := State_Mark{virtual.arena_temp_begin(&the_states), spare_states}
+	spare_states = make([dynamic]State, short_lived())
+	return mark
+}
+
+end_states :: proc(mark: State_Mark) {
+	delete(spare_states)
+	spare_states = mark.spare
+	virtual.arena_temp_end(mark.memory)
+}
+
 clone_state :: proc(s: State) -> State {
-	out := State {
-		dead = s.dead,
+	out, reused := pop_safe(&spare_states)
+	if reused {
+		clear(&out.facts)
+		clear(&out.results)
+		// A third of the run went into growing these step by step.
+		reserve(&out.facts, room_for(len(s.facts)))
+		reserve(&out.results, room_for(len(s.results)))
+	} else {
+		memory := limited(&the_states)
+		out.facts = make(map[Place]Fact, room_for(len(s.facts)), memory)
+		out.results = make(map[Place]bool, room_for(len(s.results)), memory)
 	}
-	// A third of the run went into growing these step by step.
-	reserve(&out.facts, len(s.facts))
-	reserve(&out.results, len(s.results))
+	out.dead = s.dead
 	for key, fact in s.facts {
 		out.facts[key] = fact
 	}
@@ -210,12 +257,31 @@ clone_state :: proc(s: State) -> State {
 	return out
 }
 
+// For lists that end with the procedure that made them, and are made too often to leave in the arena. Delete them.
+short_lived :: proc() -> mem.Allocator {
+	return os.heap_allocator()
+}
+
+// A map grows once it is three quarters full, and what it grew out of is lost in an arena.
+room_for :: proc(count: int) -> int {
+	return count == 0 ? 0 : count * 4 / 3 + 1
+}
+
+// Gives back a state that nothing looks at again. Only for one that `clone_state` made.
+drop_state :: proc(s: State) {
+	if s.facts.allocator.data == &the_states && s.results.allocator.data == &the_states {
+		append(&spare_states, s)
+	}
+}
+
 // Where two paths meet. A fact held on one of them only is kept, marked `maybe`. Uses up both: the result is made of
 // their maps, as every path that ends here is gone afterwards, and a copy at each branch took half of the run.
 join :: proc(a, b: State) -> State {
 	if a.dead {
+		drop_state(a)
 		return b
 	}
+	defer drop_state(b)
 	if b.dead {
 		return a
 	}
@@ -352,6 +418,7 @@ eval :: proc(f: ^Flow, expr: ^ast.Expr, use := Use.Value) {
 		emit(f, {kind = .Branch, node = e.expr, failed = true})
 		run_defers(f, 0)
 		emit(f, {kind = .Exit, at = e.pos.offset})
+		drop_state(f.state)
 		f.state = staying
 		f.settled = nil
 	case ^ast.Or_Branch_Expr:
@@ -359,6 +426,7 @@ eval :: proc(f: ^Flow, expr: ^ast.Expr, use := Use.Value) {
 		staying := clone_state(f.state)
 		emit(f, {kind = .Branch, node = e.expr, failed = true})
 		branch(f, e.token.kind == .Or_Break, label_text(e.label))
+		drop_state(f.state)
 		f.state = staying
 	case ^ast.Type_Assertion:
 		eval(f, e.expr, use)
@@ -437,12 +505,7 @@ never_returns :: proc(c: ^Check, callee: Callee) -> bool {
 	if callee.pkg != c.file.pkg_name {
 		return false
 	}
-	for p in c.procs {
-		if p.lit.type.diverging && p.name == callee.called {
-			return true
-		}
-	}
-	return false
+	return callee.called in c.diverging
 }
 
 // What a call to the built-in `free` or `delete` releases.
@@ -814,7 +877,8 @@ assign :: proc(f: ^Flow, targets, values: []^ast.Expr) {
 	if f.state.dead {
 		return
 	}
-	writes := make([dynamic]Event)
+	writes := make([dynamic]Event, 0, len(targets), short_lived())
+	defer delete(writes)
 	for target, i in targets {
 		e := Event {
 			kind = .Write,

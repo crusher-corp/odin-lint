@@ -50,3 +50,40 @@ kept :: proc(names: ^Names, text: string, allocator := context.allocator) {
 	up := strings.to_upper(text, allocator)
 	append(&names.all, up)
 }
+
+// By default, the caller gets memory it need not free.
+lent :: proc(n: int, allocator := context.temp_allocator) -> []int {
+	return make([]int, n, allocator)
+}
+
+takes_lent :: proc() -> int {
+	return len(lent(4))
+}
+
+keeps_lent :: proc() -> int {
+	all := lent(4)
+	return len(all)
+}
+
+names_it :: proc() -> int {
+	all := lent(4, context.allocator) // want
+	return len(all)
+}
+
+names_it_by_field :: proc() -> int {
+	all := lent(4, allocator = context.allocator) // want
+	return len(all)
+}
+
+// Two allocators: the result comes from the default one.
+pair :: proc(n: int, allocator := context.allocator, scratch := context.temp_allocator) -> []int {
+	work := make([]int, n, scratch)
+	all := make([]int, n, allocator)
+	copy(all, work)
+	return all
+}
+
+drops_pair :: proc() -> int {
+	all := pair(4) // want
+	return len(all)
+}

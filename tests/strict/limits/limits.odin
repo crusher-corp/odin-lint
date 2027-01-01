@@ -54,3 +54,31 @@ store_views :: proc(s: ^Store) {
 	s.view = nil
 	delete(b) // want
 }
+
+// The compiler gives a generic matrix no type in here.
+corner :: proc(m: $M/matrix[$N, N]$T) -> T {
+	return m[0, 0] // want
+}
+
+corner_of_two :: proc() -> int {
+	return corner(matrix[2, 2]int{1, 2, 3, 4})
+}
+
+answer :: asm() -> (n: int) [
+	n = %rax,
+] {
+	mov n, 42
+}
+
+asked :: proc() -> int {
+	return answer() // want
+}
+
+// In here a lane could be a raw pointer.
+doubled :: proc(x: $T/#simd[$N]$E) -> T {
+	return x + x // want
+}
+
+doubled_two :: proc() -> #simd[2]f32 {
+	return doubled(#simd[2]f32{1, 2})
+}

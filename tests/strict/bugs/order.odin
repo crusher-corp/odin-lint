@@ -273,3 +273,37 @@ set_by_name :: proc(s: ^Store, fresh: bool) -> (out: []Item) {
 	}
 	return s.items[:] // want
 }
+
+// `new` has an error as its second result, which is not the second value here.
+second_name :: proc() -> int {
+	p := new(Item)
+	x, y := new(Item), p
+	defer free(x)
+	free(p)
+	return y.id // want
+}
+
+second_target :: proc() -> int {
+	p, x: ^Item
+	p = new(Item)
+	y: ^Item
+	x, y = new(Item), p
+	free(p)
+	free(x)
+	return y.id // want
+}
+
+count_and_item :: proc(p: ^Item) -> (count: int, item: ^Item) {
+	return 1, p
+}
+
+item_of :: proc(count: int, item: ^Item, more := 0) -> ^Item {
+	return item
+}
+
+results_as_arguments :: proc() -> int {
+	p := new(Item)
+	q := item_of(count_and_item(p)) // want
+	free(p)
+	return q.id
+}

@@ -100,7 +100,6 @@ folder_of :: proc(dir: string) -> Folder {
 }
 
 // What the end of a file's name says: `_linux`, `_amd64` or `_linux_amd64`, as the compiler reads it.
-@(private = "file")
 is_for_system :: proc(name: string) -> bool {
 	stem := strings.trim_suffix(name, ".odin")
 	if strings.has_prefix(stem, ".") || strings.has_suffix(stem, "_test") {

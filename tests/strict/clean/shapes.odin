@@ -287,3 +287,22 @@ flatness :: proc(m: matrix[3, 3]f32, v: Vec) -> f32 {
 	if v == {} {return 0}
 	return abs(linalg.determinant(m))
 }
+
+WIDE :: size_of(int) == 8
+
+// Only one of the two is there, and the other has no meaning.
+chosen_by_when :: proc() -> int {
+	a := new(int)
+	defer free(a)
+	b := new(int)
+	defer free(b)
+	p := a when WIDE else b
+	return p^
+}
+
+made_together :: proc() -> int {
+	a, b := new(int), new(int)
+	defer free(a)
+	defer free(b)
+	return a^ + b^
+}

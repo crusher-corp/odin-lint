@@ -2,9 +2,9 @@
 shared: data that a thread procedure and other code both touch, at least one of them writing, with nothing between.
 
 A thread procedure is one handed to `core:thread` (`create`, `run*`, `create_and_start*`, `pool_add_task`) and
-written in the same file. What it shares is package variables, `@(static)` variables and whatever the pointers handed
+written in the same package. What it shares is package variables, `@(static)` variables and whatever the pointers handed
 to it reach by name. The other side is the code that started it, from the start to the join, or the code that joins it
-elsewhere in the file, up to the join. Calls to procedures in the file are followed on both sides.
+elsewhere in the package, up to the join. Calls to procedures in the package are followed on both sides.
 
 A pair of accesses is fine when both are atomic, when both hold a lock, or when something could put one before the
 other: a semaphore, channel, event, barrier or atomic that one side sets after its access and the other side waits for
@@ -15,7 +15,7 @@ Two more mistakes with locks have their own files: a mutex taken twice, or kept 
 two mutexes taken in both orders (lock_order.odin).
 
 Not seen, and so silent:
-  - threads and accesses in other files, and code that neither starts nor joins the thread
+  - threads and accesses in other packages, and code that neither starts nor joins the thread
   - elements reached by an index, and pointers kept in data the thread was handed unless the starter stored them
   - whether both sides hold the same lock, and a write under a shared (reader) lock
   - whether a signal that could order two accesses really does. A call to code this does not see counts as one
@@ -31,8 +31,10 @@ import tf "core:odin/tool-format"
 
 SHARED_DEPTH :: 12 // calls followed inside each other
 SHARED_EVENTS :: 200_000 // a walk longer than this is given up, and reports nothing
+SHARED_LOST :: 2_000_000 // events spent on walks given up. After that the package is too large for this rule,
+SHARED_EVENTS_LATE :: 20_000 // and only its small walks are still worth a try
 
-// What the file says before any procedure runs.
+// What the files of the package say before any procedure runs.
 Shared_File :: struct {
 	c:        ^Check,
 	anchor:   i32, // facts of this rule hang on this entity, which no call can write
@@ -41,6 +43,9 @@ Shared_File :: struct {
 	adjusts:  map[int]bool, // offsets of targets of `+=` and the like
 	scopes:   map[int]Shared_Span, // offset of a call to what is left of its block
 	branches: [dynamic]Shared_Branch,
+	within:   map[^ast.Proc_Lit][]Shared_Branch, // the branches of a procedure
+	roots:    map[^ast.Proc_Lit]bool, // what reaches `core:thread`
+	lost:     int, // events spent on walks given up
 	started:  [dynamic]^Shared_Window, // every window of every walk
 	reported: map[[2]int]bool, // data and thread procedure
 }
@@ -152,6 +157,7 @@ Shared_Walk :: struct {
 	syncs:    map[Shared_Sync][dynamic]int,
 	clock:    int,
 	events:   int,
+	limit:    int, // events until it is given up
 	windows:  [dynamic]^Shared_Window,
 	waiting:  [dynamic]^Shared_Window, // created, or added to a pool, and not started
 	idle:     map[Place]bool, // pools set up and not started
@@ -193,7 +199,6 @@ SHARED_OPEN :: 1
 SHARED_CLOSED :: 2
 
 rule_shared :: proc(c: ^Check) {
-	lock_twice(c)
 	anchor := shared_anchor(c)
 	if anchor < 0 {
 		return
@@ -203,9 +208,10 @@ rule_shared :: proc(c: ^Check) {
 		anchor = anchor,
 	}
 	shared_index(&file)
+	file.roots = shared_roots(&file)
 	stops: [dynamic]^Shared_Walk
 	for p in c.procs {
-		if is_inactive(c, p.lit) {
+		if !file.roots[p.lit] || is_inactive(c, p.lit) {
 			continue
 		}
 		walk := shared_walk_root(&file, p.lit, nil)
@@ -219,7 +225,46 @@ rule_shared :: proc(c: ^Check) {
 	}
 }
 
-// An import the file uses, or -1 when it does not import `core:thread` and so starts nothing.
+// The procedures that reach `core:thread` through calls within the package. The rest neither start nor join a thread.
+shared_roots :: proc(file: ^Shared_File) -> map[^ast.Proc_Lit]bool {
+	c := file.c
+	users: map[^ast.Proc_Lit][dynamic]^ast.Proc_Lit
+	roots: map[^ast.Proc_Lit]bool
+	found: [dynamic]^ast.Proc_Lit
+	uses := slice.reinterpret([]tf.Ident, c.exported.uses)
+	for p in c.procs {
+		first, _ := slice.binary_search_by(uses, p.lit.pos.offset, proc(x: tf.Ident, offset: int) -> slice.Ordering {
+			return slice.cmp(int(x.offset), offset)
+		})
+		for use in uses[first:] {
+			if int(use.offset) >= p.lit.end.offset {
+				break
+			}
+			e := entity(c, use.entity) or_continue
+			if e.pkg == "thread" && !roots[p.lit] {
+				roots[p.lit] = true
+				append(&found, p.lit)
+			}
+			if used, ok := shared_lit_declared(file, use.entity); ok {
+				if used not_in users {
+					users[used] = {}
+				}
+				append(&users[used], p.lit)
+			}
+		}
+	}
+	for i := 0; i < len(found); i += 1 { // a procedure is added once, so this ends
+		for user in users[found[i]] {
+			if !roots[user] {
+				roots[user] = true
+				append(&found, user)
+			}
+		}
+	}
+	return roots
+}
+
+// An import the package uses, or -1 when no file imports `core:thread` and so nothing is started.
 shared_anchor :: proc(c: ^Check) -> i32 {
 	starts := false
 	for decl in c.file.imports {
@@ -329,15 +374,28 @@ shared_leaves :: proc(body: ^ast.Stmt) -> bool {
 
 // Everything known to be true or false at `offset`, the callers' conditions included.
 shared_known_at :: proc(s: ^Shared_Flow, offset: int) -> []Shared_Known {
-	out: [dynamic]Shared_Known
+	out := make([dynamic]Shared_Known, short_lived())
+	defer delete(out)
 	append(&out, ..s.known)
-	for branch in s.walk.file.branches {
-		inside := branch.low <= offset && offset < branch.high && branch.low >= s.lit.pos.offset
-		if inside {
+	for branch in shared_branches(s.walk.file, s.lit) {
+		if branch.low <= offset && offset < branch.high {
 			shared_split(s, &out, branch.cond, {value = branch.value, loop = branch.loop, clause = branch.clause})
 		}
 	}
-	return out[:]
+	return slice.clone(out[:])
+}
+
+shared_branches :: proc(file: ^Shared_File, lit: ^ast.Proc_Lit) -> []Shared_Branch {
+	if lit not_in file.within {
+		own: [dynamic]Shared_Branch
+		for branch in file.branches {
+			if lit.pos.offset <= branch.low && branch.low < lit.end.offset {
+				append(&own, branch)
+			}
+		}
+		file.within[lit] = own[:]
+	}
+	return file.within[lit]
 }
 
 // Splits `a && !b` into what it says about `a` and about `b`.
@@ -522,6 +580,13 @@ shared_overlap :: proc(a, b: Place) -> bool {
 
 // Package variables and static ones, thread-local ones apart.
 shared_is_global :: proc(c: ^Check, index: i32) -> bool {
+	if index not_in c.globals {
+		c.globals[index] = shared_find_global(c, index)
+	}
+	return c.globals[index]
+}
+
+shared_find_global :: proc(c: ^Check, index: i32) -> bool {
 	e, ok := entity(c, index)
 	if !ok || e.kind != .Variable {
 		return false
@@ -538,13 +603,14 @@ shared_is_global :: proc(c: ^Check, index: i32) -> bool {
 	return is_global
 }
 
-// True for what a procedure of this file declares. `for &x in` gives `x` a package, as if it were a package variable.
+// True for what a procedure in these files declares. `for &x in` gives `x` a package, as if it were a package variable.
 shared_is_inside :: proc(c: ^Check, e: ^tf.Entity) -> bool {
-	if e.file != c.exported.file {
+	at, is_own := declared_at(c, e)
+	if !is_own {
 		return false
 	}
 	for p in c.procs {
-		if p.lit.pos.offset <= e.offset && e.offset < p.lit.end.offset {
+		if p.lit.pos.offset <= at && at < p.lit.end.offset {
 			return true
 		}
 	}
@@ -643,29 +709,34 @@ shared_is_safe_type :: proc(type: string) -> bool {
 
 // Runs a procedure as the side that starts threads. With `running`, that thread already runs when it is called.
 shared_walk_root :: proc(file: ^Shared_File, lit: ^ast.Proc_Lit, running: ^Shared_Window) -> ^Shared_Walk {
-	walk := new(Shared_Walk)
-	walk.file = file
+	walk := shared_new_walk(file)
 	walk.creator = true
 	append(&walk.stack, lit)
+	states := begin_states()
+	defer end_states(states)
 	s := shared_flow(walk, lit)
 	if running != nil {
 		shared_open(&s, running)
 	}
 	exec(&s, lit.body)
+	shared_end_walk(walk)
 	return walk
 }
 
 shared_walk_thread :: proc(s: ^Shared_Flow, window: ^Shared_Window) -> ^Shared_Walk {
-	walk := new(Shared_Walk)
-	walk.file = s.walk.file
+	walk := shared_new_walk(s.walk.file)
 	walk.objects = window.objects
 	append(&walk.stack, window.lit)
+	states := begin_states()
+	defer end_states(states)
 	inner := shared_flow(walk, window.lit)
 	inner.points = shared_copy_points(s.points)
+	defer delete(inner.points)
 	for binding in window.bindings {
 		inner.points[binding.place] = {binding.target, true}
 	}
 	exec(&inner, window.lit.body)
+	shared_end_walk(walk)
 	return walk
 }
 
@@ -673,8 +744,9 @@ shared_flow :: proc(walk: ^Shared_Walk, lit: ^ast.Proc_Lit) -> Shared_Flow {
 	return {flow = {c = walk.file.c, on_event = shared_event, lit = lit, learns = true}, walk = walk}
 }
 
+// Delete the copy.
 shared_copy_points :: proc(points: map[Place]Shared_Target) -> map[Place]Shared_Target {
-	out: map[Place]Shared_Target
+	out := make(map[Place]Shared_Target, room_for(len(points)), short_lived())
 	for place, target in points {
 		out[place] = target
 	}
@@ -684,7 +756,7 @@ shared_copy_points :: proc(points: map[Place]Shared_Target) -> map[Place]Shared_
 shared_event :: proc(f: ^Flow, e: Event) {
 	s := (^Shared_Flow)(f)
 	s.walk.events += 1
-	if s.walk.events > SHARED_EVENTS {
+	if shared_gave_up(s.walk) {
 		s.state.dead = true
 		return
 	}
@@ -701,6 +773,23 @@ shared_event :: proc(f: ^Flow, e: Event) {
 		}
 	case .Address, .Exit, .Branch, .Loop, .Again, .Undo:
 	}
+}
+
+shared_new_walk :: proc(file: ^Shared_File) -> ^Shared_Walk {
+	walk := new(Shared_Walk)
+	walk.file = file
+	walk.limit = file.lost < SHARED_LOST ? SHARED_EVENTS : SHARED_EVENTS_LATE
+	return walk
+}
+
+shared_end_walk :: proc(walk: ^Shared_Walk) {
+	if shared_gave_up(walk) {
+		walk.file.lost += walk.limit
+	}
+}
+
+shared_gave_up :: proc(walk: ^Shared_Walk) -> bool {
+	return walk.events > walk.limit
 }
 
 shared_read :: proc(s: ^Shared_Flow, e: Event) {
@@ -779,7 +868,7 @@ shared_write :: proc(s: ^Shared_Flow, e: Event) {
 	if !ok {
 		return
 	}
-	declared := entity(s.c, place.entity).offset == e.node.pos.offset && place.path == ""
+	declared := shared_declares(s.c, place, e.node)
 	if place.path == "" {
 		shared_replace(s, place.entity, declared)
 	}
@@ -793,6 +882,13 @@ shared_write :: proc(s: ^Shared_Flow, e: Event) {
 	shared_point(s, place, e.node, e.rhs)
 	shared_keep_handle(s, place, e.node, e.rhs)
 	shared_keep_outcome(s, place, e.rhs)
+}
+
+// Whether `node` is the variable's name in its own declaration.
+shared_declares :: proc(c: ^Check, place: Place, node: ^ast.Expr) -> bool {
+	e := entity(c, place.entity) or_return
+	at := declared_at(c, e) or_return
+	return at == node.pos.offset && place.path == ""
 }
 
 // `m[key] = x` can grow the map, so it writes the map. `threads[i] = thread.create(...)` keeps a handle.
@@ -911,18 +1007,20 @@ shared_mark :: proc(s: ^Shared_Flow, what: string, window, kind: int) {
 }
 
 shared_marked :: proc(s: ^Shared_Flow, what: string, window: int) -> int {
-	return s.state.facts[{s.walk.file.anchor, fmt.aprintf("%s:%d", what, window)}].kind
+	buffer: [64]u8
+	return s.state.facts[{s.walk.file.anchor, fmt.bprintf(buffer[:], "%s:%d", what, window)}].kind
 }
 
 shared_open_now :: proc(s: ^Shared_Flow) -> []Shared_Open {
-	out: [dynamic]Shared_Open
+	out := make([dynamic]Shared_Open, short_lived())
+	defer delete(out)
 	for window, i in s.walk.windows {
 		if shared_marked(s, "window", i) == SHARED_OPEN {
 			fresh := shared_marked(s, "object", i) != SHARED_OPEN
 			append(&out, Shared_Open{i, window.since, fresh})
 		}
 	}
-	return out[:]
+	return slice.clone(out[:])
 }
 
 // The locks held at `offset`.
@@ -1004,16 +1102,20 @@ shared_is_library :: proc(c: ^Check, file: int) -> bool {
 	if file < 0 || file >= len(c.sem.files) {
 		return false
 	}
+	root := strings.trim_suffix(ODIN_ROOT, "/")
 	path := c.sem.files[file]
+	if !strings.has_prefix(path, root) {
+		return false
+	}
 	for folder in ([?]string{"/core/", "/base/", "/vendor/"}) {
-		if strings.has_prefix(path, strings.concatenate({strings.trim_suffix(ODIN_ROOT, "/"), folder})) {
+		if strings.has_prefix(path[len(root):], folder) {
 			return true
 		}
 	}
 	return false
 }
 
-// The body of the procedure a call names, when it is in this file.
+// The body of the procedure a call names, when it is in this package.
 shared_lit_called :: proc(file: ^Shared_File, call: ^ast.Call_Expr) -> (lit: ^ast.Proc_Lit, ok: bool) {
 	callee := callee_of(file.c, call) or_return
 	return shared_lit_declared(file, callee.entity)
@@ -1021,10 +1123,11 @@ shared_lit_called :: proc(file: ^Shared_File, call: ^ast.Call_Expr) -> (lit: ^as
 
 shared_lit_declared :: proc(file: ^Shared_File, index: i32) -> (lit: ^ast.Proc_Lit, ok: bool) {
 	e := entity(file.c, index) or_return
-	if e.kind != .Procedure || e.file != file.c.exported.file {
+	at := declared_at(file.c, e) or_return
+	if e.kind != .Procedure {
 		return
 	}
-	return file.lits[e.offset]
+	return file.lits[at]
 }
 
 // `append(&x, ...)`, `clear(&x)` and the rest of the built-in ones that take what they change by pointer.
@@ -1079,12 +1182,18 @@ shared_follow :: proc(s: ^Shared_Flow, call: ^ast.Call_Expr, lit: ^ast.Proc_Lit)
 	if slice.contains(walk.stack[:], lit) || shared_is_running(s, lit) {
 		return // the starter doing a share of the work itself splits it in ways this cannot see
 	}
+	if walk.creator && len(walk.windows) == 0 && !walk.file.roots[lit] {
+		return // no thread runs yet, and this starts none
+	}
 	if len(walk.stack) >= SHARED_DEPTH {
 		shared_unseen(s, call)
 		return
 	}
 	inner := shared_flow(walk, lit)
+	inner.frames = make([dynamic]Frame, short_lived())
+	defer delete(inner.frames)
 	inner.points = shared_copy_points(s.points)
+	defer delete(inner.points)
 	inner.locks = shared_guarded(s, call.pos.offset)
 	inner.known = shared_known_at(s, call.pos.offset)
 	inner.state = clone_state(s.state)
@@ -1093,6 +1202,8 @@ shared_follow :: proc(s: ^Shared_Flow, call: ^ast.Call_Expr, lit: ^ast.Proc_Lit)
 	key := shared_visit_key(&inner)
 	if exit, again := walk.seen[key]; again {
 		shared_repeat(walk, exit)
+		drop_state(inner.state)
+		drop_state(s.state)
 		s.state = clone_state(exit.state)
 		return
 	}
@@ -1109,6 +1220,7 @@ shared_follow :: proc(s: ^Shared_Flow, call: ^ast.Call_Expr, lit: ^ast.Proc_Lit)
 		after = clone_state(s.state) // it never returns, or was given up
 	}
 	walk.seen[key] = {after, from, walk.clock}
+	drop_state(s.state)
 	s.state = clone_state(after)
 }
 
@@ -1212,18 +1324,26 @@ shared_param :: proc(c: ^Check, lit: ^ast.Proc_Lit, index: int) -> (param: Place
 shared_visit_key :: proc(s: ^Shared_Flow) -> u64 {
 	key := u64(s.lit.pos.offset)
 	for fact_place, fact in s.state.facts {
-		key += hash.fnv64a(transmute([]u8)fmt.aprintf("%s %d", fact_place.path, fact.kind))
+		key += shared_mix(hash.fnv64a(transmute([]u8)fact_place.path), u64(fact.kind))
 	}
 	for place, target in s.points {
-		key += hash.fnv64a(transmute([]u8)fmt.aprintf("%v %v", place, target))
+		from := shared_mix(hash.fnv64a(transmute([]u8)place.path), u64(place.entity))
+		to := shared_mix(hash.fnv64a(transmute([]u8)target.place.path), u64(target.place.entity))
+		key += shared_mix(shared_mix(from, to), u64(target.known))
 	}
 	for name in s.locks {
 		key += hash.fnv64a(transmute([]u8)fmt.aprintf("held %s", name))
 	}
 	for k in s.known {
-		key += hash.fnv64a(transmute([]u8)fmt.aprintf("known %d %v", k.expr.pos.offset, k.value))
+		key += shared_mix(u64(k.expr.pos.offset), 2 + u64(k.value))
 	}
 	return key
+}
+
+// Hashes two numbers into one. Their order counts.
+shared_mix :: proc(a, b: u64) -> u64 {
+	pair := [2]u64{a, b}
+	return hash.fnv64a(slice.to_bytes(pair[:]))
 }
 
 // The accesses of a repeated call are recorded already. Its signals count again, at the time of this call.
@@ -1510,11 +1630,11 @@ Shared_Clash :: struct {
 }
 
 shared_judge :: proc(walk: ^Shared_Walk) {
-	if walk.events > SHARED_EVENTS {
+	if shared_gave_up(walk) {
 		return
 	}
 	for window, i in walk.windows {
-		if window.thread.events > SHARED_EVENTS {
+		if shared_gave_up(window.thread) {
 			continue
 		}
 		shared_judge_starter(walk, window, i)
@@ -1523,7 +1643,7 @@ shared_judge :: proc(walk: ^Shared_Walk) {
 		}
 		for open in window.beside {
 			other := walk.windows[open.window]
-			if other.thread.events <= SHARED_EVENTS {
+			if !shared_gave_up(other.thread) {
 				shared_judge_pair(walk.file, other, window, open.fresh)
 			}
 		}
@@ -1547,7 +1667,7 @@ shared_judge_starter :: proc(walk: ^Shared_Walk, window: ^Shared_Window, index: 
 		}
 	}
 	for clash in clashes {
-		shared_report(walk.file, clash, window, "other code")
+		shared_report(walk.file, clash, window, nil)
 	}
 }
 
@@ -1574,7 +1694,7 @@ shared_judge_pair :: proc(file: ^Shared_File, first, second: ^Shared_Window, fre
 		}
 	}
 	for clash in clashes {
-		shared_report(file, clash, second, shared_describe(file, first))
+		shared_report(file, clash, second, first)
 	}
 }
 
@@ -1591,11 +1711,11 @@ shared_judge_twins :: proc(walk: ^Shared_Walk, window: ^Shared_Window) {
 		report(
 			file.c,
 			a.node.pos,
-			"`%s` is changed here by every thread running %s, and line %d starts several: hold a mutex, " +
+			"`%s` is changed here by every thread running %s, and %s starts several: hold a mutex, " +
 			"or use sync.atomic_add",
 			text_of(file.c, a.node),
 			shared_title(file, window.lit),
-			line_of(file.c, window.call.pos.offset),
+			line_named(file.c, window.call.pos.offset, a.node.pos.offset),
 		)
 	}
 }
@@ -1782,24 +1902,26 @@ shared_rank :: proc(a: Shared_Access) -> int {
 	return a.write ? 2 : 1
 }
 
-shared_report :: proc(file: ^Shared_File, clash: Shared_Clash, window: ^Shared_Window, opposite: string) {
+shared_report :: proc(file: ^Shared_File, clash: Shared_Clash, window: ^Shared_Window, opposite: ^Shared_Window) {
 	key := [2]int{clash.data, window.lit.pos.offset}
 	if file.reported[key] {
 		return
 	}
 	file.reported[key] = true
 	c := file.c
-	thread := shared_describe(file, window)
+	at := clash.mine.node.pos.offset
+	thread := shared_describe(file, window, at)
+	other := opposite == nil ? "other code" : shared_describe(file, opposite, at)
 	spot, who := "", thread
 	if clash.inside {
-		spot, who = strings.concatenate({" in ", thread}), opposite
-	} else if opposite != "other code" {
-		spot = strings.concatenate({" in ", opposite})
+		spot, who = strings.concatenate({" in ", thread}), other
+	} else if opposite != nil {
+		spot = strings.concatenate({" in ", other})
 	}
 	report(
 		c,
 		clash.mine.node.pos,
-		"`%s` is %s here%s while %s %s it%s on line %d: hold one mutex on both sides, use sync.atomic_* on both, " +
+		"`%s` is %s here%s while %s %s it%s on %s: hold one mutex on both sides, use sync.atomic_* on both, " +
 		"or join the thread first",
 		text_of(c, clash.mine.node),
 		clash.mine.write ? "written" : "read",
@@ -1807,13 +1929,13 @@ shared_report :: proc(file: ^Shared_File, clash: Shared_Clash, window: ^Shared_W
 		who,
 		clash.other.write ? "writes" : "reads",
 		clash.other.atomic ? " atomically" : len(clash.other.locks) > 0 ? " under a lock" : "",
-		line_of(c, clash.other.node.pos.offset),
+		line_named(c, clash.other.node.pos.offset, at),
 	)
 }
 
-shared_describe :: proc(file: ^Shared_File, window: ^Shared_Window) -> string {
-	line := line_of(file.c, window.call.pos.offset)
-	return fmt.aprintf("%s (started on line %d)", shared_title(file, window.lit), line)
+shared_describe :: proc(file: ^Shared_File, window: ^Shared_Window, from: int) -> string {
+	line := line_named(file.c, window.call.pos.offset, from)
+	return fmt.aprintf("%s (started on %s)", shared_title(file, window.lit), line)
 }
 
 shared_title :: proc(file: ^Shared_File, lit: ^ast.Proc_Lit) -> string {
@@ -1825,7 +1947,7 @@ shared_title :: proc(file: ^Shared_File, lit: ^ast.Proc_Lit) -> string {
 
 // --- joined elsewhere ---
 
-// A procedure that joins a thread started elsewhere in the file runs beside it until the join.
+// A procedure that joins a thread started elsewhere in the package runs beside it until the join.
 shared_judge_stop :: proc(file: ^Shared_File, walk: ^Shared_Walk) {
 	for end in walk.ends {
 		started := shared_only_start(file, end.leaf)
