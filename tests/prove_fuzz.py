@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""prove_fuzz.py [SEED [COUNT]]: compares the prover with the compiler.
+"""prove_fuzz.py [SEED [COUNT [callers]]]: compares the prover with the compiler.
 
 Makes random procedures, runs them, and then asks the prover for two proofs of each: that the result is what came out,
 and that it is something else. The second must never succeed: that would be a proof of something false. A first that is
 refuted means that the prover has misunderstood Odin, so it is listed; one that is only undecided is counted.
+With `callers` the procedures have no contract, and hand numbers to one that has. What they hand over is noted in a run.
+Then the prover must not say that a number cannot be what it was, or that it is never what it was.
 Needs build/odin-lint, odin, and z3 (or Z3, its path). Leaves what it made in build/fuzz/SEED.
 """
 import os, random, re, subprocess, sys
@@ -18,7 +20,8 @@ ROUGH = "count_ones|count_zeros|reverse_bits" # the prover knows only a little a
 
 
 class Maker:
-    def __init__(self, rng, number, others):
+    def __init__(self, rng, number, others, noting=False):
+        self.noting, self.notes = noting, 0
         self.rng, self.number, self.others = rng, number, others
         self.count = 0
         self.scopes = [[]]
@@ -206,7 +209,7 @@ class Maker:
 
     def declare(self):
         r = self.rng
-        kind, type = r.random(), r.choice(list(INTS) + ["int", "int", "bool"] + FLOATS)
+        kind, type = r.random(), r.choice(list(INTS) + ["int", "int", "bool"] + ([] if self.noting else FLOATS))
         name = self.name("v")
         if r.random() < 0.12:
             type = r.choice(list(SETS))
@@ -289,6 +292,9 @@ class Maker:
         self.scopes.append(before or [])
         for _ in range(size):
             self.statement()
+            if self.noting and self.rng.random() < 0.4:
+                self.put(f"@{self.number}_{self.notes}({self.expr('int', 1)})")
+                self.notes += 1
         self.scopes.pop()
         self.depth -= 1
 
@@ -369,8 +375,11 @@ class Maker:
             self.put(f"nest := Nest{{list = {{{{{self.expr('int', 1)}, 2}}, {{3, 4}}, {{5, 6}}}}}}")
             self.put("_ = nest")
             self.scopes[0].append(("nest", "Nest", True))
-        for _ in range(self.rng.randint(3, 9)):
+        for _ in range(self.rng.randint(1, 4) if self.noting else self.rng.randint(3, 9)):
             self.statement()
+            if self.noting and self.rng.random() < 0.4:
+                self.put(f"@{self.number}_{self.notes}({self.expr('int', 1)})")
+                self.notes += 1
         # The result depends on everything that is left, so a write that the prover forgets shows. Not with `~`, which the prover knows too little about.
         left = self.known("int", True) + self.parts("int") + [f"int({n})" for t in ("u8", "i16") for n in self.known(t, True)]
         self.put(f"return {' + '.join([self.expr('int')] + left)}")
@@ -441,6 +450,9 @@ pair: Pair
 """
 
 
+START = "shared = 11\n\ttable = {1, 2, 3, 4}\n\tpair = {5, 6}\n\tfew = {1, 6}\n\tmany = {-3, 20}\n\town := 9"
+
+
 def package(makers, results, claim):
     """Each procedure, and one that calls it and says what comes out."""
     out = [HEADER]
@@ -454,8 +466,40 @@ def package(makers, results, claim):
             out.append(f"// ensures: result == {results[m.number] + claim}\n")
         if hidden:
             out.append("// requires: " + " && ".join(f"{n} == {v}" for n, v in zip("abcd", m.args)) + "\n")
-        out.append(f"// wraps: made up\ng{m.number} :: proc({'a: int, b: u8, c: i16, d: f32' if hidden else ''}) -> int {{\n\tshared = 11\n\ttable = {{1, 2, 3, 4}}\n\tpair = {{5, 6}}\n\tfew = {{1, 6}}\n\tmany = {{-3, 20}}\n\town := 9\n\treturn {call}\n}}\n\n")
+        out.append(f"// wraps: made up\ng{m.number} :: proc({'a: int, b: u8, c: i16, d: f32' if hidden else ''}) -> int {{\n\t{START}\n\treturn {call}\n}}\n\n")
     calls = "\n".join(f'\tfmt.println({m.number}, g{m.number}({", ".join(m.args) if m.number % 2 == 1 else ""}))' for m in makers)
+    out.append("main :: proc() {\n" + calls + "\n}\n")
+    return "".join(out)
+
+
+NOTING = """note :: proc(id: string, value: int) {
+	fmt.println("note", id, value)
+}
+
+"""
+ASKING = """// requires: value %s seen
+ask :: proc(value, seen: int) {}
+
+"""
+
+
+def package_of_callers(makers, seen, op):
+    """The same procedures without a contract. Each number they hand over is noted, or compared with `seen`."""
+    def hand_over(found):
+        id = found[1]
+        if seen is None:
+            return f'note("{id}", '
+        return f"ask(seen={seen[id]}, value=" if id in seen else "_ = ("
+    header = re.sub(r"// requires:.*\n// ensures:.*\n(?=shift_often)", "", HEADER) # only `ask` asks for anything
+    out = [header, NOTING if seen is None else ASKING % op]
+    for m in makers:
+        lines = re.sub(r"@(\d+_\d+)\(", hand_over, "\n".join(m.lines))
+        if m.number % 2 == 0: # nothing depends on what it is given
+            own = [f"{n}: {t} = {v}" for n, t, v in zip("abcd", ("int", "u8", "i16", "f32"), m.args)]
+            lines = f"\t{START}\n\tp := &own\n\t" + "\n\t".join(own) + "\n\t_, _, _, _, _ = a, b, c, d, p\n" + lines
+        out.append(f"fn{m.number} :: proc(a: int, b: u8, c: i16, d: f32, p: ^int) -> int {{\n{lines}\n}}\n\n")
+        out.append(f"g{m.number} :: proc() -> int {{\n\t{START}\n\treturn fn{m.number}({', '.join(m.args)}, &own)\n}}\n\n")
+    calls = "\n".join(f'\tfmt.println("run", {m.number})\n\t_ = g{m.number}()' for m in makers)
     out.append("main :: proc() {\n" + calls + "\n}\n")
     return "".join(out)
 
@@ -466,14 +510,67 @@ def write(folder, text):
         f.write(text)
 
 
-def prove(folder):
-    env = dict(os.environ, LINT_ARGS="-prove:all")
+def prove(folder, how="-prove:all"):
+    env = dict(os.environ, LINT_ARGS=how)
     return subprocess.Popen([os.path.join(ROOT, "lint.sh"), folder], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def run(folder):
+    ran = subprocess.run(["odin", "run", folder, f"-out:{folder}.bin"], capture_output=True, text=True)
+    if ran.returncode != 0:
+        sys.exit("the made-up program does not run:\n" + ran.stderr[:3000] + ran.stdout[-300:])
+    return ran.stdout
+
+
+def callers(seed, count):
+    rng = random.Random(seed)
+    makers, names = [], []
+    for number in range(count):
+        makers.append(Maker(rng, number, names[-3:], noting=True).make())
+        if number % 3 != 0:
+            names.append(f"fn{number}")
+    base = os.path.join(ROOT, "build", "fuzz", f"callers{seed}")
+    write(base + "/run", package_of_callers(makers, None, None))
+    seen, running = {}, ""
+    for line in run(base + "/run").split("\n"):
+        words = line.split()
+        if words[:1] == ["run"]:
+            running = words[1]
+        elif words[:1] == ["note"] and words[1].split("_")[0] == running:
+            seen.setdefault(words[1], words[2])
+    proofs = {}
+    for name, op in (("same", "=="), ("other", "!=")):
+        write(f"{base}/{name}", package_of_callers(makers, seen, op))
+        proofs[name] = prove(f"{base}/{name}", "-prove")
+    wrong = 0
+    counts = []
+    for name, proof in proofs.items():
+        text = proof.communicate()[0]
+        count = re.search(r"without a contract: ((\d+) shown, .* not decided)", text)
+        if not count:
+            sys.exit(f"no answer about {name}:\n" + text[-1500:])
+        counts.append(f"{name}: {count[1]}")
+        if name == "other" and count[2] != "0":
+            wrong += int(count[2])
+            print(f"FALSE: {count[2]} shown, which -prove:all lists for {base}/{name}")
+        with open(f"{base}/{name}/fuzz.odin") as f:
+            source = f.read().split("\n")
+        for line in text.split("\n") if name == "same" else []:
+            # Another way to the call than that of the run may be a broken one.
+            here = re.search(r"`ask` needs .* which does not hold here", line)
+            further = re.search(r":(\d+):\d+: .*`ask` needs .* on line \d+ in `fn(\d+)` when called from here", line)
+            if here or further and any(l.startswith(f"g{further[2]} ::") for l in source[int(further[1]) - 9:int(further[1])]):
+                wrong += 1
+                print(f"FALSE: {line}")
+    print(f"seed {seed}, callers:", "; ".join(counts) + f"; {wrong} false")
+    sys.exit(1 if wrong else 0)
 
 
 def main():
     seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     count = int(sys.argv[2]) if len(sys.argv) > 2 else 60
+    if sys.argv[3:] == ["callers"]:
+        callers(seed, count)
     rng = random.Random(seed)
     makers, names = [], []
     for number in range(count):

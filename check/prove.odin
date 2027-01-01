@@ -88,6 +88,7 @@ Prove :: struct {
 	rules:    map[string]^Struct_Rules, // by the name of the struct
 	procs:    map[i32]^PProc,
 	order:    [dynamic]^PProc,
+	unchecked: map[^Check]bool, // files that switch checks off
 }
 
 run_prove :: proc(sem: ^tf.Semantics, folder: string, everything: bool) -> []Finding {
@@ -113,6 +114,7 @@ run_prove :: proc(sem: ^tf.Semantics, folder: string, everything: bool) -> []Fin
 	provers := prove_procs(all, todo[:])
 	if everything {
 		print_all(provers)
+		check_callers(all, true)
 		return {}
 	}
 	proved := 0
@@ -123,6 +125,7 @@ run_prove :: proc(sem: ^tf.Semantics, folder: string, everything: bool) -> []Fin
 	}
 	report_strays(all, todo[:])
 	fmt.eprintfln("odin-lint: proved %d of %d procedures", proved, len(provers))
+	check_callers(all, false)
 	findings: [dynamic]Finding
 	for c in all.checks {
 		append(&findings, ..c.findings[:])
@@ -426,6 +429,42 @@ add_prove_proc :: proc(all: ^Prove, c: ^Check, decl: ^ast.Value_Decl, lit: ^ast.
 	}
 }
 
+// A procedure that has no name, and so no contract.
+nameless_proc :: proc(all: ^Prove, c: ^Check, lit: ^ast.Proc_Lit) -> ^PProc {
+	info := new(PProc)
+	info^ = {name = "a procedure without a name", entity = -1, c = c, lit = lit}
+	generic := lit.type.generic || len(lit.where_clauses) > 0
+	info.params = prove_params(all, info, lit.type.params, nil, &generic)
+	info.results = prove_params(all, info, lit.type.results, written_types(c, lit.type.results), &generic)
+	if generic {
+		info.refused = "is generic, which the prover does not know"
+	}
+	for &param in info.params {
+		param.may_be_nil = param.type != nil && param.type.kind == .Pointer && is_compared_to_nil(lit.body, param.name)
+	}
+	return info
+}
+
+// The types in a list as they are written. The compiler tells only those of names, and a type of this package that is part
+// of another one is then not known to the prover.
+@(private = "file")
+written_types :: proc(c: ^Check, list: ^ast.Field_List) -> []string {
+	types: [dynamic]string
+	if list == nil {
+		return nil
+	}
+	for field in list.list {
+		text := type_of(c, field.type)
+		if text == "" && field.type != nil {
+			text = text_of(c, field.type)
+		}
+		for _ in 0 ..< max(1, len(field.names)) {
+			append(&types, text)
+		}
+	}
+	return types[:]
+}
+
 // Reads the parameters, or the results, whose types are in `texts` too as they need no names.
 @(private = "file")
 prove_params :: proc(all: ^Prove, info: ^PProc, list: ^ast.Field_List, texts: []string, generic: ^bool) -> []PParam {
@@ -498,19 +537,23 @@ is_compared_to_nil :: proc(body: ^ast.Stmt, name: string) -> bool {
 }
 
 @(private = "file")
-run_one :: proc(all: ^Prove, info: ^PProc, dropped: map[string]bool, guessing: bool) -> ^Prover {
+run_one :: proc(all: ^Prove, info: ^PProc, dropped: map[string]bool, guessing: bool, calling: Calling) -> ^Prover {
 	p := new(Prover)
 	p^ = {all = all, types = &all.types, info = info, c = info.c, dropped = dropped, guessing = guessing}
 	p.spec_pos = info.lit.pos
 	p.state.pc = "true"
-	if info.refused != "" {
+	if calling.of != nil {
+		p.calling = new_clone(calling)
+	}
+	alone := calling.alone
+	if info.refused != "" && alone == nil {
 		refuse_proof(p, info.lit, "it %s", info.refused)
 		return p
 	}
 	p.state.next = unknown_term(p, "Int", "next")
 	p.first_next = p.state.next
 	fact(p, fmt.aprintf("(< 0 %s)", p.state.next))
-	for param in info.params {
+	for param in alone == nil ? info.params : nil {
 		if param.entity < 0 {
 			continue
 		}
@@ -522,22 +565,34 @@ run_one :: proc(all: ^Prove, info: ^PProc, dropped: map[string]bool, guessing: b
 		}
 	}
 	p.old = copy_pstate(p.state)
-	for clause in info.requires {
+	requires, expects := info.requires, info.expects
+	if p.calling != nil { // nobody has asked its own callers for anything yet
+		requires = calling.structs ? info.requires : calling.given
+		expects = requires
+	}
+	for clause in requires {
 		fact(p, clause_term(p, clause))
 	}
-	if len(info.expects) > 0 {
+	if len(expects) > 0 {
 		terms := strings.builder_make()
-		for clause in info.expects {
+		for clause in expects {
 			fmt.sbprintf(&terms, " %s", clause_term(p, clause))
 		}
-		q := Question{kind = .Sane, c = p.c, pos = info.expects[0].pos, text = "what the procedure requires can never hold"}
+		q := Question{kind = .Sane, c = p.c, pos = expects[0].pos, text = "what the procedure requires can never hold"}
 		ask(p, q, fmt.aprintf("(and%s)", strings.to_string(terms)))
 	}
 	p.old = copy_pstate(p.state)
-	run_body(p, new_frame(p, info))
-	if len(p.questions) > 0 && p.refused == "" {
+	if alone != nil {
+		run_alone(p, alone)
+	} else {
+		run_body(p, new_frame(p, info))
+	}
+	if (len(p.questions) > 0 || calling.probing) && p.refused == "" {
 		// From facts that contradict each other anything follows, so a proof that rests on them says nothing.
 		p.state.pc, p.state.dead = "true", false
+		if calling.probing && !guessing {
+			probe(p)
+		}
 		text := "what the prover knows here contradicts itself, so it proves nothing: a contract that this procedure calls may be wrong"
 		ask(p, {kind = .Sane, c = p.c, pos = info.lit.pos, text = text}, "true")
 	}
@@ -551,10 +606,18 @@ dropped, until all that are left hold together. Then they are taken as given and
 */
 @(private = "file")
 prove_procs :: proc(all: ^Prove, todo: []^PProc) -> []^Prover {
+	jobs := make([]Job, len(todo))
+	for info, i in todo {
+		jobs[i] = {info = info, at = i, guessing = true}
+	}
+	return run_jobs(all, jobs)
+}
+
+run_jobs :: proc(all: ^Prove, todo: []Job) -> []^Prover {
 	provers := make([]^Prover, len(todo))
 	jobs: [dynamic]Job
-	for info, i in todo {
-		job := Job{info = info, at = i, guessing = true}
+	for first, i in todo {
+		job := first
 		if next_question(all, &job) {
 			append(&jobs, job)
 		} else {
@@ -568,14 +631,14 @@ prove_procs :: proc(all: ^Prove, todo: []^PProc) -> []^Prover {
 // Readies what the solver is asked next about the procedure. No if nothing is left to ask.
 next_question :: proc(all: ^Prove, job: ^Job) -> bool {
 	if job.guessing {
-		job.p = run_one(all, job.info, job.dropped, true)
+		job.p = run_one(all, job.info, job.dropped, true, job.calling)
 		if job.p.refused == "" && len(job.p.questions) > 0 {
 			job.pass = has_floats(job.p) ? .Abstract : .Exact
 			return true
 		}
 		job.guessing = false
 	}
-	job.p = run_one(all, job.info, job.dropped, false)
+	job.p = run_one(all, job.info, job.dropped, false, job.calling)
 	job.pass = has_floats(job.p) ? .Abstract : .Exact
 	return job.p.refused == "" && len(job.p.questions) > 0
 }

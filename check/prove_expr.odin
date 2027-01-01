@@ -602,7 +602,7 @@ unary_val :: proc(p: ^Prover, n: ^ast.Unary_Expr, want: ^PType) -> Val {
 @(private = "file")
 may_wrap :: proc(p: ^Prover, node: ^ast.Node) -> bool {
 	line := node.pos.line
-	if p.frame != nil && p.frame.info.wraps {
+	if p.calling != nil || p.frame != nil && p.frame.info.wraps {
 		return true
 	}
 	for at in ([]int{line, line - 1}) {
@@ -1310,7 +1310,7 @@ int_to_int :: proc(p: ^Prover, v: Val, type: ^PType, node: ^ast.Node) -> Val {
 		return !from.signed && from.kind == .Int ? cut_number(v.value, type) : known_int(p, v.value, type, node)
 	}
 	if type.kind == .Enum {
-		must(p, in_type(type, v.term, "0"), node, "`%s` may be no member of %s", short_text(p, node), type.name)
+		must_hold(p, in_type(type, v.term, "0"), node, "`%s` may be no member of %s", short_text(p, node), type.name)
 		return n
 	}
 	fits := from.signed == type.signed && from.bits <= type.bits || !from.signed && from.bits < type.bits
@@ -1360,9 +1360,14 @@ float_to_int :: proc(p: ^Prover, v: Val, type: ^PType, node: ^ast.Node) -> Val {
 	exponent := type.signed ? type.bits - 1 : type.bits
 	top := float_term(v.type, power_real(exponent))
 	low := type.signed ? fmt.aprintf("(fp.geq %s %s)", x, float_term(v.type, -power_real(exponent))) : fmt.aprintf("(fp.gt %s %s)", x, float_term(v.type, -1))
-	must(p, fmt.aprintf("(and %s (fp.lt %s %s))", low, x, top), node, "`%s` may not fit in %s, or be no number", short_text(p, node), type.name)
-	n := Val{term = name_term(p, "Int", fmt.aprintf("(from_f%d %s)", v.type.bits, x), "cut"), type = type}
+	fits := fmt.aprintf("(and %s (fp.lt %s %s))", low, x, top)
 	zero := zero_of(v.type) or_else ""
+	if p.calling == nil {
+		must(p, fits, node, "`%s` may not fit in %s, or be no number", short_text(p, node), type.name)
+	} else {
+		x = name_term(p, v.type.sort, fmt.aprintf("(ite %s %s %s)", fits, x, zero), "float")
+	}
+	n := Val{term = name_term(p, "Int", fmt.aprintf("(from_f%d %s)", v.type.bits, x), "cut"), type = type}
 	fact(p, fmt.aprintf("(=> (fp.geq %s %s) (<= 0 %s))", x, zero, n.term))
 	fact(p, fmt.aprintf("(=> (fp.leq %s %s) (<= %s 0))", x, zero, n.term))
 	for bits_kept in ([]uint{0, 1, 2, 4, 7, 8, 15, 16, 31, 32}) {
@@ -1371,7 +1376,11 @@ float_to_int :: proc(p: ^Prover, v: Val, type: ^PType, node: ^ast.Node) -> Val {
 			fact(p, fmt.aprintf("(= (fp.lt %s %s) (< %s %s))", x, limit, n.term, power_text(bits_kept)))
 		}
 	}
-	return settled(p, n)
+	n = settled(p, n)
+	if p.calling != nil {
+		n.term = name_term(p, "Int", fmt.aprintf("(ite %s %s %s)", fits, n.term, unknown_val(p, type, "cut").term), "cut")
+	}
+	return n
 }
 
 @(private = "file")

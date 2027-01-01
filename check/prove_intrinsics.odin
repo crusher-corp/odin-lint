@@ -289,7 +289,7 @@ unaligned_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, stores: bool) -> []Val 
 	count := (bytes_of(type) + size - 1) / size
 	last := element_after(first, count - 1)
 	at := len(last.path) > 0 ? last.path[len(last.path) - 1].index : last.index
-	must(p, fmt.aprintf("(< %s %s)", at, end), call, "`%s` can go past the end", short_text(p, call))
+	must_hold(p, fmt.aprintf("(< %s %s)", at, end), call, "`%s` can go past the end", short_text(p, call))
 	if stores {
 		for i in 0 ..< count {
 			write_place(p, element_after(first, i), unknown_val(p, first.type, "written"), call)

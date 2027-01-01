@@ -39,7 +39,7 @@ lend_all :: proc(p: ^Prover, info: ^PProc, loans: []Loan, vals: []Val, call: ^as
 		}
 		for other in loans[:i] {
 			if other.place.from == loan.place.from && !(only_reads(info, loan) && only_reads(info, other)) {
-				must(
+				must_hold(
 					p, apart(loan.place, other.place), loan.node,
 					"`%s` can overlap with `%s`", short_text(p, loan.node), short_text(p, other.node),
 				)

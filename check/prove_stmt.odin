@@ -61,7 +61,7 @@ finish_return :: proc(p: ^Prover, node: ^ast.Node, at_end := false) {
 	for v, i in vals {
 		p.state.vars[p.frame.returned[i]] = v
 	}
-	if len(p.inlined) == 0 {
+	if len(p.inlined) == 0 && p.calling == nil {
 		check_ensures(p, node, at_end)
 	}
 	append(&p.frame.returns, p.state)
@@ -476,10 +476,12 @@ exec_if :: proc(p: ^Prover, n: ^ast.If_Stmt) {
 	}
 	other := copy_pstate(p.state)
 	narrow(p, cond.term)
+	note_branch(p, cond.term, "when the condition on line %d holds", n.cond.pos.line)
 	run_stmt(p, n.body)
 	done := p.state
 	p.state = other
 	narrow(p, negated(cond.term))
+	note_branch(p, cond.term, "when the condition on line %d does not hold", n.cond.pos.line)
 	run_stmt(p, n.else_stmt)
 	if p.refused == "" {
 		p.state = join_pstates(p, {done, p.state})
@@ -513,6 +515,7 @@ exec_switch :: proc(p: ^Prover, n: ^ast.Switch_Stmt) {
 		}
 		rest := copy_pstate(p.state)
 		narrow(p, hit)
+		note_branch(p, hit, "in the case on line %d", clause.pos.line)
 		entries[i] = p.state
 		p.state = rest
 		narrow(p, negated(hit))
@@ -524,6 +527,7 @@ exec_switch :: proc(p: ^Prover, n: ^ast.Switch_Stmt) {
 	} else {
 		append(&ends, p.state)
 	}
+	note_branch(p, "", "when no case before matches in the switch on line %d", n.pos.line)
 	p.falls.dead = true
 	for stmt, i in clauses {
 		p.state = p.falls.dead ? entries[i] : join_pstates(p, {entries[i], p.falls})

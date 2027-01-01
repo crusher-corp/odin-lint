@@ -112,6 +112,7 @@ Prover :: struct {
 	refused_pos: tokenizer.Pos,
 	complaint: string, // from the solver, which means a bug in here
 	trusts:    map[string]bool, // calls whose code is not here
+	calling:   ^Calling, // when this looks only at what the procedure calls, see prove_callers.odin
 }
 
 // Gives up on the procedure. What is evaluated after this no longer matters.

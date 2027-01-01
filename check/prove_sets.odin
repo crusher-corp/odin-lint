@@ -104,7 +104,7 @@ set_member :: proc(p: ^Prover, e: ^ast.Expr, type: ^PType) -> Val {
 new_member :: proc(p: ^Prover, e: ^ast.Expr, type: ^PType) -> Val {
 	v := set_member(p, e, type)
 	if in_reach := is_in_reach(type, v); p.refused == "" && in_reach != "true" {
-		must(p, in_reach, e, "`%s` can be outside `%s`", short_text(p, e), type.name)
+		must_hold(p, in_reach, e, "`%s` can be outside `%s`", short_text(p, e), type.name)
 	}
 	return v
 }
@@ -128,7 +128,7 @@ membership :: proc(p: ^Prover, n: ^ast.Binary_Expr) -> Val {
 	}
 	v := set_member(p, n.left, set.type)
 	if is_in_reach(set.type, v) != "true" && !p.spec {
-		must(
+		must_hold(
 			p, is_not_cut(set.type, v), n.left,
 			"`%s` can be so far outside `%s` that it is taken for another number", short_text(p, n.left), set.type.name,
 		)
@@ -137,7 +137,6 @@ membership :: proc(p: ^Prover, n: ^ast.Binary_Expr) -> Val {
 	return {term = n.op.kind == .In ? term : negated(term), type = ptype_of(p.types, "bool")}
 }
 
-@(private = "file")
 both :: proc(a, b: string) -> string {
 	return a == "true" ? b : a == "false" ? a : fmt.aprintf("(and %s %s)", a, b)
 }

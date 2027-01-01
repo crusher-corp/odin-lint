@@ -39,7 +39,7 @@ start_countdown :: proc(p: ^Prover, loop: ^Turning) {
 		return
 	}
 	named := len(loop.named) > 0
-	if !named && !p.all.guess_ends {
+	if p.calling != nil || !named && !p.all.guess_ends {
 		return
 	}
 	loop.countdowns = countdowns_of(p, loop)
@@ -63,7 +63,7 @@ start_countdown :: proc(p: ^Prover, loop: ^Turning) {
 
 // Called when the turn is over, and only if a run can get that far.
 finish_countdown :: proc(p: ^Prover, loop: ^Turning) {
-	if p.refused != "" {
+	if p.refused != "" || p.calling != nil {
 		return
 	}
 	if p.state.dead {

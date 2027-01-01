@@ -107,16 +107,30 @@ run_loop :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 		pass_over(p, &loop)
 	}
 	bind_values(p, &loop)
+	started, from, ways_out := p.state.pc, p.calling == nil ? 0 : len(p.calling.demands), count_ways_out(p)
 	run_stmt(p, loop.body)
 	left := pop(&p.frame.loops)
+	ways_out -= count_ways_out(p) - len(left.breaks)
 	append(&left.continues, p.state)
 	if p.refused != "" {
 		return
 	}
 	p.state = join_pstates(p, left.continues[:])
+	if p.calling != nil && len(p.inlined) == 0 && !over.dead {
+		note_turn(p, fmt.aprintf("(and %s (= %s 0))", started, turn), "first", stmt.pos.line, from)
+	}
 	if !p.state.dead {
 		run_stmt(p, loop.post)
 		next_turn(p, &loop)
+		if p.calling != nil && len(p.inlined) == 0 && ways_out == len(left.breaks) && len(left.breaks) == 0 {
+			ahead := copy_pstate(p.state)
+			goes_on := loop_condition(p, &loop)
+			note_turn(p, fmt.aprintf("(and %s (not %s))", p.state.pc, goes_on), "last", stmt.pos.line, from)
+			p.state = ahead
+			if p.refused != "" {
+				return
+			}
+		}
 		check_loop(p, &loop, "after a turn of the loop")
 	}
 	finish_countdown(p, &loop)
@@ -125,6 +139,16 @@ run_loop :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 	append(&left.breaks, p.state)
 	p.state = join_pstates(p, left.breaks[:])
 	resize(&p.names, names)
+}
+
+// How many ways the code has left that is being run, other than to its end.
+@(private = "file")
+count_ways_out :: proc(p: ^Prover) -> int {
+	count := len(p.frame.returns)
+	for loop in p.frame.loops {
+		count += len(loop.breaks) + len(loop.continues)
+	}
+	return count
 }
 
 // A number that is not in the set has no turn: it goes on to the next one.
