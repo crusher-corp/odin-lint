@@ -81,6 +81,8 @@ Prove :: struct {
 	boxed:    map[i32]bool, // variables whose address is taken
 	aliases:  map[i32]Write, // of `for &x in`
 	parts:    map[i32]Part_Name, // of `x := &g.size[i]`
+	numbers:  map[i32]bool, // the constant parameters that are taken for ordinary ones
+	constant_heads: map[^ast.Proc_Lit]string, // procedures with only such a `$`, and why they cannot be proved
 	by_name:  map[string][dynamic]i32,
 	comments: map[Comment_At]string, // comments that have a line to themselves
 	used:     map[Comment_At]bool, // contracts and invariants that belong to something
@@ -180,6 +182,7 @@ load_prove :: proc(all: ^Prove, sem: ^tf.Semantics) {
 		append(&all.by_name[e.name], i32(i))
 	}
 	for &c in all.checks {
+		collect_numbers(all, &c)
 		collect_comments(all, &c)
 		collect_boxed(all, &c)
 	}
@@ -414,15 +417,15 @@ add_prove_proc :: proc(all: ^Prove, c: ^Check, decl: ^ast.Value_Decl, lit: ^ast.
 	info^ = {name = text_of(c, name), entity = index, c = c, decl = decl, lit = lit}
 	all.procs[index] = info
 	append(&all.order, info)
-	generic := false
-	if lit.type.generic || len(lit.where_clauses) > 0 {
-		generic = true
-	}
+	why, constants := all.constant_heads[lit]
+	generic := !constants && (lit.type.generic || len(lit.where_clauses) > 0)
 	texts := results_of(entity_type(c, index))
 	info.params = prove_params(all, info, lit.type.params, nil, &generic)
 	info.results = prove_params(all, info, lit.type.results, texts, &generic)
 	if generic {
 		info.refused = "is generic, which the prover does not know"
+	} else if why != "" {
+		info.refused = why
 	}
 	for &param in info.params {
 		param.may_be_nil = param.type != nil && param.type.kind == .Pointer && is_compared_to_nil(lit.body, param.name)
@@ -480,9 +483,11 @@ prove_params :: proc(all: ^Prove, info: ^PProc, list: ^ast.Field_List, texts: []
 		if field.type != nil {
 			_, variadic = field.type.derived.(^ast.Ellipsis)
 		}
-		for name in field.names {
-			if _, is_poly := name.derived.(^ast.Poly_Type); is_poly {
-				generic^ = true
+		for written in field.names {
+			name := written
+			if poly, is_poly := name.derived.(^ast.Poly_Type); is_poly {
+				generic^ ||= info.lit not_in all.constant_heads
+				name = poly.type
 			}
 			param := PParam{name = text_of(info.c, name), entity = entity_at(info.c, name.pos.offset), default = field.default_value}
 			text := entity_type(info.c, param.entity)

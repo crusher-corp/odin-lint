@@ -28,6 +28,8 @@ class Maker:
         self.loops = 0
         self.looping = number % 3 == 0 # what a loop does is lost without invariants, so most have none
         self.zeros = set()
+        self.made = number % 4 == 0 # has constant parameters
+        self.in_when = False
         self.lines = []
         self.depth = 1
 
@@ -61,6 +63,8 @@ class Maker:
     def typed(self, type):
         """Not a constant for the compiler, which refuses constants that do not fit."""
         self.zeros.add(type)
+        if self.made and type in ("int", "bool") and self.rng.random() < 0.4:
+            return "(N + no_int)" if type == "int" else "(UP || no_bool)"
         return f"({type}({self.constant(type)}) {'||' if type == 'bool' else '+'} no_{type})"
 
     def member(self, type, deep):
@@ -328,7 +332,7 @@ class Maker:
             callee = r.choice(self.others)
             parts = [f"&{part}" for part in self.parts("int") if not part.startswith("pair")]
             pointer = r.choice(parts if parts and r.random() < 0.7 else self.known("^int"))
-            self.put(f"{place} = {callee}({self.expr('int', 1)}, {self.expr('u8', 1)}, {self.expr('i16', 1)}, {self.expr('f32', 0)}, {pointer})")
+            self.put(f"{place} = {callee.call([self.expr('int', 1), self.expr('u8', 1), self.expr('i16', 1), self.expr('f32', 0)], pointer)}")
         else:
             self.put(f"{place} = {self.expr(type)}")
 
@@ -350,6 +354,16 @@ class Maker:
             self.shelf()
         elif r.random() < 0.2:
             r.choice([self.lend, self.lend, self.lend_part, self.lend_part, self.checked, self.leave, self.leave])()
+        elif self.made and not self.in_when and r.random() < 0.2:
+            # Not one in another: no call would take some of their branches, which the prover refuses.
+            self.in_when = True
+            self.put(f"when {r.choice(['UP', '!UP', 'N > 3', 'N == 5', 'N == 5 || UP'])} {{")
+            self.block(r.randint(1, 3))
+            if r.random() < 0.6:
+                self.put("} else {")
+                self.block(r.randint(1, 2))
+            self.put("}")
+            self.in_when = False
         elif self.depth > 3 or kind < 0.35:
             self.declare() if r.random() < 0.6 else self.assign()
         elif kind < 0.62:
@@ -381,7 +395,8 @@ class Maker:
         elif kind < 0.98:
             place = self.place("int")
             if place and not self.loops and self.number % 4 >= 2:
-                self.put(f"defer {place} = {self.expr('int', 1)}")
+                late = f"defer {place} = {self.expr('int', 1)}"
+                self.put(f"when ODIN_ENDIAN == .Little {{ {late} }}" if r.random() < 0.3 else late)
         else:
             self.put(f"if {self.expr('bool', 1)} {{")
             self.put(f"\treturn {self.expr('int', 1)}")
@@ -437,7 +452,21 @@ class Maker:
         self.put(f"return {' + '.join([self.expr('int')] + left)}")
         self.lines[:0] = [f"\tno_{type}: {type}" for type in sorted(self.zeros)]
         self.args = [self.constant(t) for t in ("int", "u8", "i16")] + [self.rng.choice(["0.5", "-3", "0", "10.25"])]
+        self.constants = [str(self.rng.randrange(8)), self.rng.choice(["true", "false"])] if self.made else []
         return self
+
+    def head(self):
+        return f"fn{self.number} :: proc({'$N: int, ' if self.made else ''}a: int, b: u8, c: i16, d: f32, p: ^int{', $UP: bool' if self.made else ''}) -> int {{"
+
+    def call(self, args, pointer="&own"):
+        return f"fn{self.number}({', '.join(self.constants[:1] + args + [pointer] + self.constants[1:])})"
+
+    def every_way(self):
+        """Never run. The compiler looks only at the branches of a `when` that some call takes."""
+        if not self.made:
+            return ""
+        calls = "".join(f"\t_ = fn{self.number}({n}, 0, 0, 0, 0, &own, {up})\n" for n in (0, 5) for up in ("true", "false"))
+        return f"ways{self.number} :: proc() {{\n\town: int\n{calls}}}\n\n"
 
 
 HEADER = """package fuzz
@@ -533,11 +562,10 @@ def package(makers, results, claim):
     """Each procedure, and one that calls it and says what comes out."""
     out = [HEADER]
     for m in makers:
-        head = f"fn{m.number} :: proc(a: int, b: u8, c: i16, d: f32, p: ^int) -> int {{"
-        out.append("// wraps: made up\n" + head + "\n" + "\n".join(m.lines) + "\n}\n\n")
+        out.append("// wraps: made up\n" + m.head() + "\n" + "\n".join(m.lines) + "\n}\n\n" + m.every_way())
         # What every other one gets is only in its contract, where the prover cannot work it out as it reads.
         hidden = m.number % 2 == 1
-        call = f"fn{m.number}({'a, b, c, d' if hidden else ', '.join(m.args)}, &own)"
+        call = m.call(list("abcd") if hidden else m.args)
         if claim is not None and m.number in results:
             out.append(f"// ensures: result == {results[m.number] + claim}\n")
         if hidden:
@@ -573,8 +601,8 @@ def package_of_callers(makers, seen, op):
         if m.number % 2 == 0: # nothing depends on what it is given
             own = [f"{n}: {t} = {v}" for n, t, v in zip("abcd", ("int", "u8", "i16", "f32"), m.args)]
             lines = f"\t{START}\n\tp := &own\n\t" + "\n\t".join(own) + "\n\t_, _, _, _, _ = a, b, c, d, p\n" + lines
-        out.append(f"fn{m.number} :: proc(a: int, b: u8, c: i16, d: f32, p: ^int) -> int {{\n{lines}\n}}\n\n")
-        out.append(f"g{m.number} :: proc() -> int {{\n\t{START}\n\treturn fn{m.number}({', '.join(m.args)}, &own)\n}}\n\n")
+        out.append(f"{m.head()}\n{lines}\n}}\n\n{m.every_way()}")
+        out.append(f"g{m.number} :: proc() -> int {{\n\t{START}\n\treturn {m.call(m.args)}\n}}\n\n")
     calls = "\n".join(f'\tfmt.println("run", {m.number})\n\t_ = g{m.number}()' for m in makers)
     out.append("main :: proc() {\n" + calls + "\n}\n")
     return "".join(out)
@@ -604,7 +632,7 @@ def callers(seed, count):
     for number in range(count):
         makers.append(Maker(rng, number, names[-3:], noting=True).make())
         if number % 3 != 0:
-            names.append(f"fn{number}")
+            names.append(makers[-1])
     base = os.path.join(ROOT, "build", "fuzz", f"callers{seed}")
     write(base + "/run", package_of_callers(makers, None, None))
     seen, running = {}, ""
@@ -653,7 +681,7 @@ def main():
         m = Maker(rng, number, names[-3:]).make()
         makers.append(m)
         if number % 3 != 0:
-            names.append(f"fn{number}")
+            names.append(makers[-1])
     base = os.path.join(ROOT, "build", "fuzz", str(seed))
     write(base + "/run", package(makers, {}, None))
     ran = subprocess.run(["odin", "run", base + "/run", f"-out:{base}/run.bin"], capture_output=True, text=True)

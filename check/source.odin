@@ -36,6 +36,7 @@ Check :: struct {
 	findings: [dynamic]Finding,
 	lines:    []int, // the offset each line starts at
 	elements: bool, // places may lie inside lists, see elements.odin
+	every_branch: [dynamic][2]int, // where each branch of a `when` counts, see prove_constants.odin
 }
 
 // Whether file number `file` of the program is in the directory of this one.
@@ -202,6 +203,9 @@ entity_type :: proc(c: ^Check, index: i32) -> string {
 
 // True for code in a `when` branch the compiler did not take. It has no semantics.
 is_inactive :: proc(c: ^Check, node: ^ast.Node) -> bool {
+	if has_every_branch(c, node) {
+		return false
+	}
 	ranges := c.exported.inactive
 	for i := 0; i + 1 < len(ranges); i += 2 {
 		if int(ranges[i]) <= node.pos.offset && node.pos.offset < int(ranges[i + 1]) {

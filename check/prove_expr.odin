@@ -162,7 +162,7 @@ ident_val :: proc(p: ^Prover, n: ^ast.Ident) -> Val {
 		return refuse_proof(p, n, "`%s` in a contract is not a name known here", n.name)
 	}
 	index := entity_at(p.c, n.pos.offset)
-	if e, ok := entity(p.c, index); ok && e.kind == .Constant {
+	if is_constant_entity(p.all, p.c, index) {
 		return constant_val(p, index, n)
 	}
 	return read_place(p, pplace_of(p, n), n)
@@ -374,7 +374,7 @@ pplace_of :: proc(p: ^Prover, e: ^ast.Expr) -> PPlace {
 			return no_place(p, e, "`%s` in a contract is not a name known here", n.name)
 		}
 		index := entity_at(p.c, n.pos.offset)
-		if found, ok := entity(p.c, index); ok && found.kind == .Constant {
+		if is_constant_entity(p.all, p.c, index) {
 			v := constant_val(p, index, n)
 			return {kind = .Value, base = v, from = v.type, type = v.type}
 		}
