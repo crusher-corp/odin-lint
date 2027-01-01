@@ -231,14 +231,24 @@ range_of :: proc(p: ^Prover, loop: ^Turning, n: ^ast.Range_Stmt) {
 		loop.length = name_term(p, "Int", fmt.aprintf("(- %s %s)", high, low), "length")
 		return
 	}
-	loop.over = pplace_of(p, over)
+	part, named := named_place(p, over)
+	loop.over = named ? part : pplace_of(p, over)
 	if p.refused != "" {
 		return
 	}
+	through := named || loop.over.type.kind == .Pointer
 	if loop.over.type.kind == .Pointer {
 		loop.over = pointed(p, read_place(p, loop.over, over), over)
 	}
 	type := loop.over.type
+	if through && type.kind == .Slice && !type.dynamic_array {
+		// Through a pointer the length is read again at every turn, and the start is not.
+		effects := effects_in(p.all, p.c, {loop.body})
+		if may_change(&effects, loop.over) {
+			refuse_proof(p, n, "the loop goes over `%s` and may change it", short_text(p, over))
+			return
+		}
+	}
 	switch {
 	case type.kind == .Array, type.kind == .Slice && type.dynamic_array:
 		loop.kind = .Elements
@@ -775,7 +785,8 @@ guess_lengths :: proc(g: ^Guesses, loop: ^Turning) {
 			continue
 		}
 		names[name] = true
-		v := quiet_val(p, e)
+		part, named := named_place(p, e)
+		v := named ? read_place(p, part, e) : quiet_val(p, e)
 		if v.type != nil && v.type.kind == .Pointer {
 			v = read_place(p, {kind = .Heap, object = fmt.aprintf("(p_obj %s)", v.term), index = fmt.aprintf("(p_idx %s)", v.term), from = v.type.elem, type = v.type.elem}, e)
 		}

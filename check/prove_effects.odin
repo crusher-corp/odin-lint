@@ -108,7 +108,8 @@ collect_range :: proc(r: ^Region, n: ^ast.Range_Stmt) {
 		}
 		w := Write{root = ANYWHERE}
 		type := type_in(r, n.expr)
-		if type.kind == .Pointer {
+		through := type.kind == .Pointer
+		if through {
 			type = type.elem
 		}
 		if cut, is_part := cut_write(r, n.expr); is_part {
@@ -116,7 +117,7 @@ collect_range :: proc(r: ^Region, n: ^ast.Range_Stmt) {
 		} else if type.kind == .Slice {
 			w = {heap = type.elem.name, root = root_of(r, n.expr)}
 		} else {
-			w, _ = write_to(r, n.expr)
+			w = array_write(r, n.expr, through)
 		}
 		r.aliases[entity_at(r.c, ident.pos.offset)] = w
 	}
@@ -261,9 +262,6 @@ write_to :: proc(r: ^Region, e: ^ast.Expr) -> (w: Write, top: bool) {
 	case ^ast.Index_Expr:
 		raw := raw_of(r.c, n.expr)
 		over := raw != nil ? raw : n.expr
-		if part, ok := named_write(r, over); ok {
-			return part, false
-		}
 		type := type_in(r, over)
 		through := type.kind == .Pointer
 		if through {
@@ -273,11 +271,7 @@ write_to :: proc(r: ^Region, e: ^ast.Expr) -> (w: Write, top: bool) {
 		case .Slice:
 			return {heap = type.elem.name, root = root_of(r, over)}, true
 		case .Array:
-			if through {
-				return {heap = type.name, root = root_of(r, over)}, false
-			}
-			w, _ = write_to(r, over)
-			return w, false
+			return array_write(r, over, through), false
 		}
 	case ^ast.Matrix_Index_Expr:
 		if type := type_in(r, n.expr); type.kind == .Pointer {
@@ -288,6 +282,19 @@ write_to :: proc(r: ^Region, e: ^ast.Expr) -> (w: Write, top: bool) {
 	}
 	no_effects_known(r, "what `%s` writes to is not clear", text_of(r.c, e))
 	return
+}
+
+// What a write to an element of `e` is, when that is an array or `through` a pointer to one.
+@(private = "file")
+array_write :: proc(r: ^Region, e: ^ast.Expr, through: bool) -> Write {
+	if part, ok := named_write(r, e); ok {
+		return part
+	}
+	if through {
+		return {heap = type_in(r, e).elem.name, root = root_of(r, e)}
+	}
+	w, _ := write_to(r, e)
+	return w
 }
 
 // Whether the variable of a `for &x in` is an element of a heap, and not a part of one.
@@ -853,6 +860,11 @@ first_field :: proc(place: PPlace) -> string {
 	}
 	step := place.path[0]
 	return step.from.fields[step.field].name
+}
+
+// Whether the code may change what is in the place. Another place of that kind counts as well.
+may_change :: proc(effects: ^Effects, place: PPlace) -> bool {
+	return effects.anything || effects.unknown != "" || written_cell(effects, place.from, first_field(place), true) != .Stays
 }
 
 // Whether the code changes the way to the root while it runs.

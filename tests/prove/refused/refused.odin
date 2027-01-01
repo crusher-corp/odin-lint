@@ -186,3 +186,33 @@ end_changes :: proc() -> int {
 	for _ in 0 ..< next_end(&n) {} // want
 	return n
 }
+
+// Through a pointer the loop reads the length of a slice again at every turn: this one has two turns.
+// prove
+slice_shrinks :: proc(s: ^[]int) -> int {
+	turns := 0
+	for _ in s { // want
+		turns += 1
+		if len(s^) > 2 {
+			s^ = s^[:2]
+		}
+	}
+	return turns
+}
+
+Lists :: struct {
+	left: []int,
+}
+
+// prove
+named_slice_shrinks :: proc(l: ^Lists) -> int {
+	turns := 0
+	left := &l.left
+	for _ in left { // want
+		turns += 1
+		if len(l.left) > 2 {
+			l.left = l.left[:2]
+		}
+	}
+	return turns
+}
