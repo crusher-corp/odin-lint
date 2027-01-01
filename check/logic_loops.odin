@@ -13,7 +13,6 @@ logic_loop :: proc(l: ^Logic, n: ^ast.For_Stmt) {
 	if n.cond == nil {
 		return
 	}
-	one_round(l, n.body, nil)
 	names, ok := own_names(l.c, n.cond)
 	if !ok || len(names) == 0 {
 		return
@@ -76,35 +75,47 @@ logic_range_loop :: proc(l: ^Logic, n: ^ast.Range_Stmt) {
 	}
 }
 
-// Leaving without a question is how the first item is taken, or how a block with a way out is made. So this asks for a
-// choice in which each way leaves, and in a loop over a list, one about the item.
+// Leaving in any case is also how the first item is taken, and a question about that one is often meant. So this asks for
+// a search: an item compared with something that is not in the list.
 @(private = "file")
 one_round :: proc(l: ^Logic, body: ^ast.Stmt, items: []^ast.Expr) {
 	block, ok := body.derived.(^ast.Block_Stmt)
 	if !ok || !leaves(block) && !leaves_either_way(block) || goes_on(body) {
 		return
 	}
-	choices := leaves_either_way(block)
 	for stmt in block.stmts {
 		choice := stmt.derived.(^ast.If_Stmt) or_continue
-		if inner, is_block := choice.body.derived.(^ast.Block_Stmt); is_block {
-			choices ||= leaves(inner) && asks_about(l, choice.cond, items)
+		inner := choice.body.derived.(^ast.Block_Stmt) or_continue
+		if leaves(inner) && is_search(l, choice.cond, items) {
+			last := block.stmts[len(block.stmts) - 1]
+			report(l.c, last.pos, "this loop ends in its first round whatever it finds: line %d leaves it", last.pos.line)
+			return
 		}
-	}
-	if choices {
-		last := block.stmts[len(block.stmts) - 1]
-		report(l.c, last.pos, "this loop ends in its first round whatever it finds: line %d leaves it", last.pos.line)
 	}
 }
 
+// `item == wanted`, where `wanted` is a variable and no item.
 @(private = "file")
-asks_about :: proc(l: ^Logic, cond: ^ast.Expr, items: []^ast.Expr) -> bool {
+is_search :: proc(l: ^Logic, cond: ^ast.Expr, items: []^ast.Expr) -> bool {
+	asks := ast.unparen_expr(cond).derived.(^ast.Binary_Expr) or_return
+	if asks.op.kind != .Cmp_Eq {
+		return false
+	}
+	left, right := asks_about(l, asks.left, items), asks_about(l, asks.right, items)
+	wanted := left ? asks.right : asks.left
+	_, is_fixed := fixed_of(l.c, wanted)
+	_, is_variable := place_of(l.c, wanted)
+	return left != right && is_variable && !is_fixed
+}
+
+@(private = "file")
+asks_about :: proc(l: ^Logic, expr: ^ast.Expr, items: []^ast.Expr) -> bool {
 	for item in items {
-		if mentions(l, cond, words_of(l, item)) {
+		if mentions(l, expr, words_of(l, item)) {
 			return true
 		}
 	}
-	return len(items) == 0
+	return false
 }
 
 @(private = "file")

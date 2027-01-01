@@ -132,6 +132,27 @@ first_wanted :: proc(xs: []int, wanted: int) -> int {
 	return 0
 }
 
+// A question about the first one, which decides for all.
+starts_with_digit :: proc(text: string) -> bool {
+	for letter in text {
+		if letter < '0' || letter > '9' {
+			return false
+		}
+		break
+	}
+	return true
+}
+
+last_if_even :: proc(xs: []int) -> int {
+	for i := len(xs) - 1; i >= 0; i -= 1 {
+		if xs[i] % 2 == 1 {
+			return 0
+		}
+		return xs[i]
+	}
+	return 0
+}
+
 takes_the_first :: proc(xs: []int) -> int {
 	for x in xs {
 		return x

@@ -202,8 +202,10 @@ the version before, they report about 100 more lines, most of them leaks. Those 
 
 On 2027-01-01 `logic` read about 600 packages, Odin's own in two versions and private ones, and reported 12 lines, all
 real bugs or worth changing. Its first version reported 570 lines, nearly all of them fine, and was narrowed on these same
-packages. So 12 out of 12 says little about code it has not seen, and most of its forms found nothing outside its own
-tests. It makes a check about 4% slower.
+packages. So 12 out of 12 says little about code it has not seen. On 43 packages from public repositories that nobody had
+narrowed it on, it reported 17 lines: 13 were real or worth changing, 2 of them plain bugs, and 4 were wrong, all in the
+form for loops that end in their first round. That form now asks for more, and the 4 are gone. Most forms found nothing
+outside their own tests. It makes a check about 4% slower.
 
 A rule for narrowing casts was written and left out (2026-12-22): it found its planted cases, but
 289,000 lines of real code gave 150 findings, and two random samples, 25 and 12, held no bug.
