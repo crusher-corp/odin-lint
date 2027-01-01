@@ -4,6 +4,7 @@
 set -u
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out="$repo/build/fuzz_test"
+export FUZZ_SECONDS=120 # the number of calls ends each step, so a busy machine finds the same
 mkdir -p "$out"
 fuzz() { CHECKED_OUT="$out/$1" "$repo/checked.sh" fuzz "$repo/tests/$2" >"$out/$1.txt" 2>&1; }
 fuzz cases fuzz & fuzz holds prove/holds & fuzz wrong prove/wrong & wait

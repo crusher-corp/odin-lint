@@ -11,7 +11,8 @@
 # checked.sh fuzz DIR [ODIN FLAGS...]
 # Calls each procedure of the package that has a contract, or `// prove`, with made-up arguments that meet what it requires, and prints
 # the simplest ones that break something. One that needs files, the network, other programs or the like is not called:
-# FUZZ_ALLOW=files,... allows it. FUZZ_TRIES is the number of calls (5000).
+# FUZZ_ALLOW=files,... allows it. FUZZ_TRIES is the number of calls (5000),
+# FUZZ_SECONDS the time for them (10); making a failing call simpler gets half of it.
 set -u
 here="$(dirname "$(realpath "$0")")"
 bin="${ODIN_LINT:-$here/build/odin-lint}"
@@ -85,7 +86,7 @@ fi
 
 if [ "$command" = fuzz ]; then
 	"$odin" build "$out/odin_lint_fuzz_main" -collection:checked="$out" -collection:originals=/ "${flags[@]}" \
-		${FUZZ_TRIES:+-define:FUZZ_TRIES=$FUZZ_TRIES} -out:"$out/fuzz" || exit 2
+		${FUZZ_TRIES:+-define:FUZZ_TRIES=$FUZZ_TRIES} ${FUZZ_SECONDS:+-define:FUZZ_SECONDS=$FUZZ_SECONDS} -out:"$out/fuzz" || exit 2
 	runs="$(mktemp -d "$out/runs.XXXXXX")"; trap 'rm -rf "$runs"' EXIT
 	# A made-up length must not take all memory.
 	(ulimit -v 8000000 -c 0; exec "$out/fuzz" "$runs" </dev/null)

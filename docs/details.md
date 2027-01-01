@@ -316,7 +316,8 @@ the same one. The same code gets the same calls each time.
 - A procedure that needs files, the network, other programs or the like, by the rules of `// needs:`, is not called.
   `FUZZ_ALLOW=files,network` allows those.
 - Nor is one that takes a procedure, a `rawptr`, an `any` or a raw union. Each one that is not called is named.
-- `FUZZ_TRIES=50000` makes more calls. A procedure stops after 10 seconds, and says so.
+- `FUZZ_TRIES=50000` makes more calls. A procedure stops after 10 seconds, and says so;
+  `FUZZ_SECONDS=60` gives it more, as on a slow or busy machine.
 
 No finding is no proof. On the corpus of the prover it finds 93 of the 124 procedures with a planted fault, and nothing in
 the 142 right ones that it can call. What it misses are mostly procedures that take a procedure, and faults that need a

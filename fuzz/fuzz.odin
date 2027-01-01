@@ -35,11 +35,11 @@ Offer :: struct {
 }
 
 TRIES :: #config(FUZZ_TRIES, 5000)
-LONGEST_SWEEP :: 10 * time.Second
+LONGEST_SWEEP :: #config(FUZZ_SECONDS, 10) * time.Second
 LONGEST_CALL :: time.Second
-BACKSTOP :: 30 * time.Second // should a child not end by itself
+BACKSTOP :: LONGEST_SWEEP + 20 * time.Second // should a child not end by itself
 MOST_SHRINKS :: 1000
-LONGEST_SHRINK :: 5 * time.Second
+LONGEST_SHRINK :: LONGEST_SWEEP / 2
 MOST_SLOW :: 2 // calls that are cut short, before only small numbers are made up
 
 // Exit statuses of a child, away from the numbers of signals.
