@@ -52,7 +52,7 @@ walk_stmt :: proc(w: ^Walker, stmt: ^ast.Stmt) {
 		join_states(w, t.breaks[:])
 		leave_scope(w, start, defers)
 	case ^ast.When_Stmt:
-		if !is_inactive(w.c, n.body) {
+		if !is_left_out(w, n.body) {
 			// Its declarations belong to the block around it.
 			if block, is_block := n.body.derived.(^ast.Block_Stmt); is_block {
 				for inner in block.stmts {
@@ -69,14 +69,12 @@ walk_stmt :: proc(w: ^Walker, stmt: ^ast.Stmt) {
 			}
 		}
 	case ^ast.Return_Stmt:
-		values: [dynamic]Value
-		for result, i in n.results {
-			want := w.p.results[i].type if i < len(w.p.results) else ""
-			for v in values_of(w, result, want, len(n.results) == 1 ? len(w.p.results) : 1) {
-				append(&values, v)
-			}
+		wants := make([]string, len(n.results))
+		for &want, i in wants {
+			want = w.p.results[i].type if i < len(w.p.results) else ""
 		}
-		leave_proc(w, values[:], n)
+		values := values_for(w, n.results, wants, len(w.p.results))
+		leave_proc(w, values, n)
 		w.s.reachable = false
 	case ^ast.Defer_Stmt:
 		append(&w.defers, n.stmt)
@@ -233,15 +231,15 @@ walk_decl :: proc(w: ^Walker, n: ^ast.Value_Decl) {
 			is_static ||= text_of(w.c, elem) == "static" || text_of(w.c, elem) == "thread_local"
 		}
 	}
-	values: [dynamic]Value
 	want := written_type(w.c, n.type)
-	for value, i in n.values {
-		wanted := want
+	wants := make([]string, len(n.values))
+	for &wanted, i in wants {
+		wanted = want
 		if want == "" && i < len(n.names) {
 			wanted = entity_type(w.c, entity_at(w.c, n.names[i].pos.offset))
 		}
-		append(&values, ..values_of(w, value, wanted, len(n.values) == 1 ? len(n.names) : 1))
 	}
+	values := values_for(w, n.values, wants, len(n.names))
 	for name, i in n.names {
 		if text_of(w.c, name) == "_" {
 			continue
@@ -309,11 +307,11 @@ walk_assign :: proc(w: ^Walker, n: ^ast.Assign_Stmt) {
 		places, type, static := places_of(w, e)
 		targets[i] = {{roots = places, at = len(w.events)}, type, static, false}
 	}
-	values: [dynamic]Value
-	for e, i in n.rhs {
-		want := targets[i].type if i < len(targets) else ""
-		append(&values, ..values_of(w, e, want, len(n.rhs) == 1 ? len(n.lhs) : 1))
+	wants := make([]string, len(n.rhs))
+	for &want, i in wants {
+		want = targets[i].type if i < len(targets) else ""
 	}
+	values := values_for(w, n.rhs, wants, len(n.lhs))
 	if len(values) < len(targets) {
 		no(w, n, "strict mode cannot tell what this assigns")
 		return
@@ -936,6 +934,28 @@ value_of :: proc(w: ^Walker, e: ^ast.Expr, want := "") -> Value {
 	return values[0] if len(values) > 0 else {}
 }
 
+// The values that `count` names, targets or results get from a list of expressions. A call may give one value less than it
+// has results, as `new` does without a name for its error. With as many expressions as names each gives one. With fewer,
+// the results are in place only when there is exactly one for each name: a result too many would move all after it.
+@(private = "file")
+values_for :: proc(w: ^Walker, exprs: []^ast.Expr, wants: []string, count: int) -> []Value {
+	if len(exprs) == 1 {
+		return values_of(w, exprs[0], wants[0], count)
+	}
+	values: [dynamic]Value
+	for e, i in exprs {
+		given := values_of(w, e, wants[i])
+		if len(exprs) == count && len(given) > 1 {
+			given = given[:1]
+		}
+		append(&values, ..given)
+	}
+	if len(exprs) > 0 && len(values) != count {
+		no(w, exprs[0], "strict mode cannot tell which of these values goes where")
+	}
+	return values[:]
+}
+
 merge :: proc(w: ^Walker, a, b: Value, node: ^ast.Node) -> Value {
 	if kind(w, a.type) == .Plain && !a.empty || b.empty {
 		return a
@@ -1068,10 +1088,23 @@ values_of :: proc(w: ^Walker, e: ^ast.Expr, want := "", count := 1) -> []Value {
 		}
 		return one(merge(w, a, b, e))
 	case ^ast.Ternary_When_Expr:
-		if is_inactive(c, n.x) {
+		if never_compiled(c, n.x) {
 			return values_of(w, n.y, want, count)
 		}
-		return values_of(w, n.x, want, count)
+		if never_compiled(c, n.y) {
+			return values_of(w, n.x, want, count)
+		}
+		// Either one may be meant, as the names do not tell. In a generic procedure it can be both.
+		other := copy_state(w.s)
+		a := value_of(w, n.x, want)
+		then := w.s
+		w.s = other
+		b := value_of(w, n.y, want != "" ? want : a.type)
+		w.s = join_state(w, then, w.s)
+		if a.type == "" || strings.has_prefix(a.type, "untyped") && b.type != "" {
+			a.type = b.type
+		}
+		return one(merge(w, a, b, e))
 	case ^ast.Or_Else_Expr:
 		a := value_of(w, n.x, want)
 		without := copy_state(w.s)

@@ -197,11 +197,41 @@ is_temp :: proc(w: ^Walker, e: ^ast.Expr) -> bool {
 	return is_context
 }
 
+// The value of argument `k`. In `f(g(), x)` all results of `g` are arguments, unless it may be called without its last
+// one, which the semantics do not tell. Every argument after the first result would be taken for another, so this is
+// refused, except where the second result cannot be an argument: nothing is left for it, or not the right type.
+@(private = "file")
+argument_value :: proc(w: ^Walker, call: ^ast.Call_Expr, k: int, arg: ^ast.Expr, want: string, params: []string) -> Value {
+	given := values_of(w, arg, want)
+	if len(given) < 2 {
+		return given[0] if len(given) > 0 else {}
+	}
+	spread := len(given) > 2 || kind(w, given[1].type) != .Plain
+	if k + 1 < len(call.args) && len(call.args) < len(params) {
+		next := shape(w, params[k + 1])
+		refers := strings.has_prefix(next, "^") || strings.has_prefix(next, "[]") || next == "string" || next == "Allocator"
+		spread ||= !refers
+	}
+	if spread {
+		no(w, arg, "strict mode cannot tell which arguments the results of this call are")
+	}
+	return given[0]
+}
+
+// The types of the parameters in the type of a procedure.
+@(private = "file")
+params_in :: proc(type: string) -> []string {
+	open := strings.index_byte(type, '(')
+	close := open < 0 ? -1 : matching_paren(type, open)
+	return split_types(type[open + 1:close]) if close >= 0 && close < len(type) else nil
+}
+
 // The arguments in the order they were written, `context.temp_allocator` left out.
 @(private = "file")
 plain_arguments :: proc(w: ^Walker, call: ^ast.Call_Expr) -> (args: []Argument, temp: bool) {
 	list: [dynamic]Argument
-	for arg in call.args {
+	params := params_in(type_of(w.c, call.expr))
+	for arg, k in call.args {
 		value := arg
 		if pair, is_pair := arg.derived.(^ast.Field_Value); is_pair {
 			value = pair.value
@@ -210,7 +240,7 @@ plain_arguments :: proc(w: ^Walker, call: ^ast.Call_Expr) -> (args: []Argument, 
 			temp = true
 			continue
 		}
-		append(&list, Argument{value, value_of(w, value), true})
+		append(&list, Argument{value, argument_value(w, call, k, value, "", params), true})
 	}
 	for a in list {
 		still_good(w, a.value, a.node)
@@ -296,7 +326,8 @@ call_strict :: proc(w: ^Walker, call: ^ast.Call_Expr, p: ^Strict_Proc, type, wan
 	rest: [dynamic]Value // of a variadic parameter
 	temp: bool
 	next: int
-	for arg in call.args {
+	params := params_in(type)
+	for arg, at in call.args {
 		value := arg
 		i := next
 		if pair, is_pair := arg.derived.(^ast.Field_Value); is_pair {
@@ -315,7 +346,7 @@ call_strict :: proc(w: ^Walker, call: ^ast.Call_Expr, p: ^Strict_Proc, type, wan
 		}
 		if i < len(args) && p.params[i].variadic && call.ellipsis.pos.offset == 0 {
 			next = i
-			append(&rest, value_of(w, value, element_type(p.params[i].type)))
+			append(&rest, argument_value(w, call, at, value, element_type(p.params[i].type), params))
 			args[i] = {value, {}, true}
 			continue
 		}
@@ -323,7 +354,7 @@ call_strict :: proc(w: ^Walker, call: ^ast.Call_Expr, p: ^Strict_Proc, type, wan
 			no(w, call, "strict mode cannot match the arguments of %s", p.name)
 			return results_plain(w, type)
 		}
-		v := value_of(w, value, p.params[i].type)
+		v := argument_value(w, call, at, value, p.params[i].type, params)
 		if v.empty {
 			v.type = p.params[i].type
 		}

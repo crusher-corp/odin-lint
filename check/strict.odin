@@ -1017,7 +1017,7 @@ walk_proc :: proc(s: ^Strict, p: ^Strict_Proc) {
 		p      = p,
 	}
 	w.s.reachable = true
-	if never_compiled(p.c, p.lit) {
+	if is_generic(p.c, p.lit) && never_compiled(p.c, p.lit.body) {
 		refuse(s, p.c, p.lit.pos, "%s is generic and nothing here uses it: the compiler never looks into such a procedure", p.name)
 		return
 	}
@@ -1084,12 +1084,21 @@ mentions :: proc(c: ^Check, body: ^ast.Stmt, index: i32) -> bool {
 	return k.found
 }
 
-// A generic procedure that is never used: its body has names, and the compiler says nothing about any of them.
+// True for code that the compiler never looked into: it has names, and the compiler knows none of them. In code that it
+// compiles it knows every name, down to `nil` and `int`.
+never_compiled :: proc(c: ^Check, node: ^ast.Node) -> bool {
+	names, known := names_in(c, node)
+	return names > 0 && known == 0
+}
+
 @(private = "file")
-never_compiled :: proc(c: ^Check, lit: ^ast.Proc_Lit) -> bool {
-	if lit.type.params == nil || !strings.contains(text_of(c, lit.type.params), "$") {
-		return false
-	}
+is_generic :: proc(c: ^Check, lit: ^ast.Proc_Lit) -> bool {
+	return lit.type.params != nil && strings.contains(text_of(c, lit.type.params), "$")
+}
+
+// How many names there are in `node`, and how many of them mean something to the compiler.
+@(private = "file")
+names_in :: proc(c: ^Check, node: ^ast.Node) -> (names, known: int) {
 	Search :: struct {
 		c:            ^Check,
 		names, known: int,
@@ -1107,8 +1116,32 @@ never_compiled :: proc(c: ^Check, lit: ^ast.Proc_Lit) -> bool {
 	}
 	k := Search{c, 0, 0}
 	v := ast.Visitor{visit, &k}
-	ast.walk(&v, lit.body)
-	return k.names > 0 && k.known == 0
+	ast.walk(&v, node)
+	return k.names, k.known
+}
+
+// Whether a branch of a `when` is left out. The compiler calls a branch inactive when it is left out for one of the types
+// a generic procedure is used with. Only one that is left out for all of them can be skipped, the others are refused.
+is_left_out :: proc(w: ^Walker, branch: ^ast.Node) -> bool {
+	if !is_inactive(w.c, branch) {
+		return false
+	}
+	if never_compiled(w.c, branch) {
+		return true
+	}
+	if block, is_block := branch.derived.(^ast.Block_Stmt); is_block && len(block.stmts) == 0 {
+		return true
+	}
+	_, known := names_in(w.c, branch)
+	generic := known > 0
+	for p in w.strict.order {
+		inside := p.c == w.c && p.lit.pos.offset <= branch.pos.offset && branch.pos.offset < p.lit.end.offset
+		generic ||= inside && is_generic(p.c, p.lit)
+	}
+	if generic {
+		no(w, branch, "this branch may be left out for only some of the types this is used with")
+	}
+	return true
 }
 
 // What happens at a return, or at the end of the body.

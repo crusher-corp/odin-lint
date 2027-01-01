@@ -30,3 +30,37 @@ never_used :: proc(items: []$T) { // want
 		free(p)
 	}
 }
+
+freed_when_wide :: proc(x: $T, p: ^int) {
+	when size_of(T) == 8 { // want
+		free(p)
+	}
+}
+
+kept_when_narrow :: proc(x: $T, p: ^int) {
+	when size_of(T) == 4 { // want
+		return
+	}
+	free(p)
+}
+
+one_of :: proc(x: $T, p, q: ^int) -> ^int {
+	return p when size_of(T) == 8 else q
+}
+
+used_with_two_sizes :: proc() {
+	a, b := new(int), new(int)
+	freed_when_wide(i32(1), a)
+	freed_when_wide(1, a)
+	kept_when_narrow(i32(1), b)
+	kept_when_narrow(1, b) // want
+}
+
+second_of_two_sizes :: proc() -> int {
+	a, b := new(int), new(int)
+	defer free(a)
+	one := one_of(1, a, b)
+	two := one_of(i32(1), a, b)
+	free(b)
+	return one^ + two^ // want
+}
