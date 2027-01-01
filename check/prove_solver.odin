@@ -21,6 +21,7 @@ Question_Kind :: enum {
 	Contract, // written by the author
 	Guess, // about a loop, made by the prover; a wrong one is dropped without a word
 	Sane, // the requirements can hold at all
+	Ends, // a number counts down in a loop, also a guess; nothing rests on it
 }
 
 Question :: struct {
@@ -29,6 +30,8 @@ Question :: struct {
 	pos:     tokenizer.Pos,
 	text:    string,
 	key:     string, // of a guess
+	loop:    int, // whose end it is about
+	way:     int, // and which of the numbers that may count down
 	shows:   []string, // the names whose values are asked for
 	asked:   bool,
 	from:    int, // where it stands in the script
@@ -124,7 +127,7 @@ ask :: proc(p: ^Prover, q: Question, goal: string) {
 		id := len(p.questions)
 		q.from = strings.builder_len(p.out)
 		write(p, "(push 1)")
-		write(p, "(set-option :rlimit %s)", q.kind == .Guess || q.kind == .Sane ? GUESS_LIMIT : FULL_LIMIT)
+		write(p, "(set-option :rlimit %s)", q.kind == .Safety || q.kind == .Contract ? FULL_LIMIT : GUESS_LIMIT)
 		write(p, "(assert %s)", p.state.pc)
 		write(p, q.kind == .Sane ? "(assert %s)" : "(assert (not %s))", goal)
 		write(p, "(echo \"#%d\")\n(check-sat)", id)
@@ -135,7 +138,7 @@ ask :: proc(p: ^Prover, q: Question, goal: string) {
 		q.to = strings.builder_len(p.out)
 		append(&p.questions, q)
 	}
-	if q.kind != .Sane {
+	if q.kind != .Sane && q.kind != .Ends {
 		fact(p, goal)
 	}
 }

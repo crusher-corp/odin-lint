@@ -894,7 +894,7 @@ places_of :: proc(w: ^Walker, e: ^ast.Expr) -> (places: []Spot, type: string, st
 				if equals := strings.index_byte(type, '='); equals >= 0 && strings.has_prefix(type, "$") {
 					type = type[equals + 1:]
 				}
-			} else if parts := parts_of(shape(w, base_type)); len(parts) == 1 {
+			} else if parts := type_parts(shape(w, base_type)); len(parts) == 1 {
 				type = parts[0]
 			}
 		}

@@ -77,6 +77,19 @@ times :: proc "contextless" (total: $T, a, b: T) -> T {
 	return total
 }
 
+// The number that a loop counts down, as it was when the last turn started.
+Left :: struct {
+	value: i128,
+	known: bool,
+}
+
+counts_down :: proc "contextless" (left: ^Left, now: $T) -> (holds: bool) where intrinsics.type_is_integer(T) {
+	now := i128(now)
+	holds = now >= 0 && (!left.known || now < left.value)
+	left^ = {now, !doubt}
+	return
+}
+
 // What was kept of a value from the start of the procedure.
 was :: proc "contextless" (value: $T, known: bool) -> T {
 	doubt ||= !known

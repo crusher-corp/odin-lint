@@ -8,8 +8,8 @@ import "core:strings"
 
 /*
 The contracts in a copy made by `-checked`: `requires` is checked when a procedure starts, `ensures` when it returns,
-and `invariant` each time a loop is about to take a turn and when it is done. The invariants of structs come along, as
-they are short for contracts.
+and `invariant` each time a loop is about to take a turn and when it is done. `decreases` is compared with what it was
+when the turn before started. The invariants of structs come along, as they are short for contracts.
 
 Odin has no expressions for `forall` and `old`, so a condition becomes statements that work out a bool:
 
@@ -95,7 +95,7 @@ say_unread :: proc(w: ^Contract_Writer) {
 			continue
 		}
 		word, colon, _ := strings.partition(text, ":")
-		if colon != "" && (word == "requires" || word == "ensures" || word == "invariant") {
+		if colon != "" && (word == "requires" || word == "ensures" || word == "invariant" || word == "decreases") {
 			fmt.eprintfln("%s(%d) not checked: `%s`: it is not directly above what it is about", path, at.line, text)
 		}
 	}
@@ -819,15 +819,63 @@ visit_loops :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		return nil
 	case ^ast.For_Stmt:
 		write_invariants(search.w, search.lit, n, n.label, n.body, n, nil)
+		write_countdowns(search.w, search.lit, n, n.body, nil)
 	case ^ast.Range_Stmt:
 		write_invariants(search.w, search.lit, n, n.label, n.body, nil, n)
+		write_countdowns(search.w, search.lit, n, n.body, n)
 	}
 	return v
 }
 
+// The number has to be smaller than when the last turn started. This goes behind the condition of the loop, which may be
+// what keeps the number from falling below 0.
+@(private = "file")
+write_countdowns :: proc(w: ^Contract_Writer, lit: ^ast.Proc_Lit, stmt: ^ast.Stmt, body: ^ast.Stmt, range: ^ast.Range_Stmt) {
+	clauses := loop_clauses(w.all, w.k.c, stmt, body, "decreases")
+	if len(clauses) == 0 || lit == nil {
+		return
+	}
+	start, has_body := body_of(w.k.c, body)
+	top, has_top := body_of(w.k.c, lit.body)
+	before, has_before := statement_start(w.k.c.file.src, stmt.pos.offset)
+	index_taken := has_variable(w.k.c, lit, stmt.pos.offset, "index")
+	for clause in clauses {
+		s := say(w, lit, LOOP_WINDOWS)
+		ahead, counts, number: string
+		switch {
+		case !has_body || !has_top:
+			s.problem = "the loop has no `{`"
+		case !has_before:
+			s.problem = "the loop is not on a line of its own"
+		case clause.problem != "":
+			s.problem = clause.problem
+		case clause.spec.kind != .Expr:
+			s.problem = "it is not a number"
+		case:
+			if !index_taken && spec_names(clause.spec, "index") {
+				index := index_name(&s, range, has_before)
+				s.known["index"] = index
+				if range_index(range) == "" {
+					ahead = fmt.tprintf("%s := -1; ", index)
+					counts = fmt.tprintf("%s += 1; ", index)
+				}
+			}
+			number = render_all(&s, clause.spec.text, clause.spec.expr)
+		}
+		if !finish_saying(&s, clause.pos.line, "Decreases", clause.text) {
+			continue
+		}
+		left := made_name(&s)
+		add_chunk(&s, top, strings.to_string(s.before))
+		add_chunk(&s, before, fmt.tprintf("%s%s: %s.Left; ", ahead, left, HELPERS))
+		add_chunk(&s, start, fmt.tprintf("%sif %s.enter() {{ holds := %s.counts_down(&%s, %s); %s.leave(holds, \"Decreases\", %q, %d) }}; ",
+			counts, HELPERS, HELPERS, left, number, HELPERS, clause.text, clause.pos.line))
+	}
+}
+
 @(private = "file")
 write_invariants :: proc(w: ^Contract_Writer, lit: ^ast.Proc_Lit, stmt: ^ast.Stmt, label: ^ast.Expr, body: ^ast.Stmt, while: ^ast.For_Stmt, range: ^ast.Range_Stmt) {
-	clauses := loop_clauses(w.all, w.k.c, stmt, body)
+	clauses := loop_clauses(w.all, w.k.c, stmt, body, "invariant")
 	if len(clauses) == 0 || lit == nil {
 		return
 	}

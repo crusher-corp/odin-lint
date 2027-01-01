@@ -221,7 +221,7 @@ compiler are used as they are, and so is their arithmetic.
 
 `checked.sh` also turns the contracts of the prover (see [Proofs](#proofs)) into checks in the copy: `requires:` at the
 start of a procedure, `ensures:` at each way out, `invariant:` at each turn of a loop or wherever a struct is taken or
-given. So a promise that the prover could not decide is still tested, and no z3 is needed. A broken one stops the program:
+given, `decreases:` at the start of each turn, against the turn before. So a promise that the prover could not decide is still tested, and no z3 is needed. A broken one stops the program:
 
 ```sh
 ./checked.sh test ~/game/net
@@ -270,7 +270,7 @@ LINT_ARGS=-prove:all ./lint.sh ~/game/net  # every procedure, with one line for 
 ```
 
 z3 is the one that `Z3` names, or `build/z3/bin/z3` in this repo, or the one on `PATH`. It was tested with z3
-5.5.0. The older 4.16.0 works too, but leaves 1 of the 149 procedures in the tests undecided.
+5.5.0. The older 4.16.0 works too, but left 1 of 149 procedures in the tests undecided.
 
 ### What to write
 
@@ -280,6 +280,7 @@ z3 is the one that `Z3` names, or `build/z3/bin/z3` in this repo, or the one on 
 | `// ensures: result >= lo` | above a procedure | the procedure promises this |
 | `// prove` | above a procedure | nothing to promise, but prove that it cannot fail |
 | `// invariant: sum >= 0` | above a loop | holds before the loop and after each turn |
+| `// decreases: hi - lo` | above a loop | the loop ends: this whole number is never below 0 when a turn starts, and each turn makes it smaller |
 | `// invariant: n <= len(items)` | above a struct, or a field of it | holds for every value of this struct |
 | `// makes: q` | above a procedure | sets up `q`, whose invariant need not hold yet when it is called |
 | `// wraps: reason` | above a procedure, or on the line | arithmetic is meant to wrap |
@@ -291,7 +292,7 @@ The conditions are Odin expressions, with a few additions:
 - `a ==> b`: if `a`, then `b`
 - `forall i in 0..<n: items[i] >= 0`, and `exists` in the same way
 - `fresh(p)`: `p` is new memory, which nothing else points to
-- `index`, in the invariant of a loop: how many turns are done
+- `index`, in the `invariant` or `decreases` of a loop: how many turns are done
 
 ```odin
 // requires: len(items) > 0
@@ -323,11 +324,15 @@ For every input that meets the `requires`, a proved procedure
 - keeps its `ensures` and the invariants,
 - stays within its arrays and slices, and follows no nil pointer,
 - does not overflow, divide by zero or lose bits in a cast, except where `wraps` allows it,
+- starts no endless number of turns in a loop that has a `decreases` (a turn itself can still hang, in a loop without one or
+  in something it calls),
 - fails no `assert`, and meets the `requires` of what it calls.
 
 ### What it does not cover
 
-- That a loop ends.
+- That a loop without a `decreases` ends. `-prove:all` tries to show it from the condition of the loop, and lists those
+  where it cannot. Most of them do end, so this is no finding.
+- That a procedure that calls itself ever stops doing so.
 - Other threads. A value read atomically can be anything, and a contract about shared memory speaks for one thread only.
 - Use after free. `-strict` does that.
 - Callers without a contract. They are trusted to meet the `requires` and the invariants. They must also not pass a pointer

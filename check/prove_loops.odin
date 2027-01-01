@@ -42,6 +42,10 @@ Turning :: struct {
 	members:    string, // Range over a bit set: the set, taken once
 	invariants: []Clause,
 	measures:   []Measure,
+	named:      []Clause, // `decreases:`
+	countdowns: []Countdown,
+	end:        string, // where a `for in` stops, when the turn starts
+	ending:     int, // in the list of the prover, -1 if nothing is open about it
 }
 
 Measure_Kind :: enum {
@@ -73,10 +77,16 @@ run_loop :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 	}
 	effects := effects_in(p.all, p.c, nodes)
 	effects.writes[{root = {loop.turn, ""}}] = true
-	loop.invariants = loop_clauses(p.all, p.c, stmt, loop.body)
+	loop.invariants = loop_clauses(p.all, p.c, stmt, loop.body, "invariant")
 	for clause in loop.invariants {
 		if clause.problem != "" {
 			refuse_proof(p, stmt, "the invariant on line %d cannot be read: %s", clause.pos.line, clause.problem)
+		}
+	}
+	loop.named = loop_clauses(p.all, p.c, stmt, loop.body, "decreases")
+	for clause in loop.named {
+		if clause.problem != "" {
+			refuse_proof(p, stmt, "the `decreases` on line %d cannot be read: %s", clause.pos.line, clause.problem)
 		}
 	}
 	loop.measures = measures_of(p, &effects, &loop)
@@ -91,6 +101,7 @@ run_loop :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 	}
 	over := copy_pstate(p.state)
 	narrow(p, again)
+	start_countdown(p, &loop)
 	append(&p.frame.loops, PLoop{label = loop.label == nil ? "" : text_of(p.c, loop.label), defers = len(p.frame.defers)})
 	if loop.members != "" {
 		pass_over(p, &loop)
@@ -108,6 +119,7 @@ run_loop :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 		next_turn(p, &loop)
 		check_loop(p, &loop, "after a turn of the loop")
 	}
+	finish_countdown(p, &loop)
 	p.state = over
 	narrow(p, negated(again))
 	append(&left.breaks, p.state)
@@ -243,7 +255,6 @@ value_type :: proc(p: ^Prover, loop: ^Turning) -> ^PType {
 }
 
 // The number of the range, or the index of the element, whose turn it is.
-@(private = "file")
 position :: proc(p: ^Prover, loop: ^Turning) -> string {
 	turn := p.state.vars[loop.turn].term
 	#partial switch loop.kind {
@@ -260,7 +271,6 @@ position :: proc(p: ^Prover, loop: ^Turning) -> string {
 	return turn
 }
 
-@(private = "file")
 over_length :: proc(p: ^Prover, loop: ^Turning) -> string {
 	if loop.length != "" {
 		return loop.length
@@ -367,7 +377,6 @@ next_turn :: proc(p: ^Prover, loop: ^Turning) {
 // In an invariant the variable of a range is the number whose turn is next. After the last turn that is the end. Odin
 // does not allow a variable that is used in a comment only, so `index` is the number of turns that are over, unless
 // something else has that name. In a text it is the number of bytes.
-@(private = "file")
 name_position :: proc(p: ^Prover, loop: ^Turning) {
 	taken := false
 	for name in p.names {
@@ -490,7 +499,6 @@ measure_term :: proc(p: ^Prover, m: Measure) -> string {
 }
 
 // Works something out without asking whether it can go wrong, and without a trace.
-@(private = "file")
 quiet_val :: proc(p: ^Prover, e: ^ast.Expr) -> Val {
 	was := p.quiet
 	p.quiet = true
@@ -500,7 +508,6 @@ quiet_val :: proc(p: ^Prover, e: ^ast.Expr) -> Val {
 }
 
 // The expressions that `pick` finds in the code, one for each text.
-@(private = "file")
 parts_of :: proc(root: ^ast.Node, pick: proc(n: ^ast.Node) -> ^ast.Expr) -> []^ast.Expr {
 	Finder :: struct {
 		found: [dynamic]^ast.Expr,
@@ -527,7 +534,6 @@ parts_of :: proc(root: ^ast.Node, pick: proc(n: ^ast.Node) -> ^ast.Expr) -> []^a
 }
 
 // True if the expression is made only of variables and fields that exist before the loop.
-@(private = "file")
 is_known_here :: proc(p: ^Prover, e: ^ast.Expr) -> bool {
 	#partial switch n in e.derived {
 	case ^ast.Basic_Lit:

@@ -76,6 +76,7 @@ Prove :: struct {
 	library:  string, // where Odin's own packages are
 	solver:   string,
 	solver_id: string, // tells one solver from another
+	guess_ends: bool, // for `-prove:all`: look for what makes a loop end where no `decreases:` says it
 	answers:  string, // the folder of the answers that are kept
 	boxed:    map[i32]bool, // variables whose address is taken
 	aliases:  map[i32]Write, // of `for &x in`
@@ -92,6 +93,7 @@ Prove :: struct {
 run_prove :: proc(sem: ^tf.Semantics, folder: string, everything: bool) -> []Finding {
 	all := new(Prove)
 	all.folder = folder
+	all.guess_ends = everything
 	all.solver = os.get_env("Z3", context.allocator)
 	if all.solver == "" {
 		all.solver = "z3"
@@ -598,7 +600,7 @@ after_answers :: proc(all: ^Prove, job: ^Job) -> bool {
 	// What is open without knowing floats is asked once more. Guesses are not: a loop that needs such a one is rare.
 	open := false
 	for &q in job.p.questions {
-		if q.answer != .Proved {
+		if q.answer != .Proved && q.kind != .Ends {
 			q.answer, q.example = .None, ""
 			open = true
 		}
@@ -609,7 +611,13 @@ after_answers :: proc(all: ^Prove, job: ^Job) -> bool {
 
 @(private = "file")
 has_failed :: proc(q: Question) -> bool {
-	return q.kind == .Sane ? q.answer == .Proved : q.answer != .Proved
+	#partial switch q.kind {
+	case .Sane:
+		return q.answer == .Proved
+	case .Ends:
+		return false // one of several ways is enough, see `open_endings`
+	}
+	return q.answer != .Proved
 }
 
 @(private = "file")
@@ -656,6 +664,9 @@ print_all :: proc(provers: []^Prover) {
 			fmt.printfln("%s: not understood: line %d: %s", where_, p.refused_pos.line, p.refused)
 			continue
 		}
+		for ending in open_endings(p) {
+			fmt.printfln("%s: line %d: not shown that this loop ends, `// decreases:` can say why", where_, ending.pos.line)
+		}
 		bad := p.complaint != ""
 		if bad {
 			fmt.printfln("%s: SOLVER: %s", where_, p.complaint)
@@ -690,17 +701,18 @@ report_strays :: proc(all: ^Prove, todo: []^PProc) {
 			if text != word {
 				report(at.file, pos, "`%s:` is not directly above a procedure, so nothing checks it", word)
 			}
-		case "require", "ensure", "invariants":
+		case "require", "ensure", "invariants", "decrease":
 			if text != word {
-				report(at.file, pos, "`%s:` is not a word of the prover, which knows `requires:`, `ensures:`, `makes:` and `invariant:`", word)
+				report(at.file, pos, "`%s:` is not a word of the prover, which knows `requires:`, `ensures:`, `makes:`, `invariant:` and `decreases:`", word)
 			}
-		case "invariant":
+		case "invariant", "decreases":
 			if text != word && !is_in_procedure(all, at) {
-				report(at.file, pos, "`invariant:` is not directly above a struct or in it, so nothing checks it")
+				place := word == "invariant" ? "above a struct or in it" : "above a loop or first in its body"
+				report(at.file, pos, "`%s:` is not directly %s, so nothing checks it", word, place)
 			}
 			for info in todo {
 				if text != word && info.c == at.file && info.lit.pos.line <= at.line && at.line <= info.lit.end.line {
-					report(at.file, pos, "`invariant:` is not directly above a loop or first in its body, so nothing checks it")
+					report(at.file, pos, "`%s:` is not directly above a loop or first in its body, so nothing checks it", word)
 				}
 			}
 		}

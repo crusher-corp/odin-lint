@@ -782,6 +782,22 @@ clause_term :: proc(p: ^Prover, clause: Clause) -> string {
 	return name_term(p, "Bool", spec_term(p, clause.spec), "claim")
 }
 
+// The whole number that a clause names.
+clause_number :: proc(p: ^Prover, clause: Clause) -> string {
+	spec, pos := p.spec, p.spec_pos
+	p.spec, p.spec_pos = true, clause.pos
+	defer p.spec, p.spec_pos = spec, pos
+	if clause.spec.kind != .Expr {
+		refuse_proof(p, nil, "`%s` is not a number", clause.text)
+		return "0"
+	}
+	v := val_of(p, clause.spec.expr)
+	if p.refused == "" && !is_whole_type(v.type) {
+		refuse_proof(p, nil, "`%s` is not a whole number", clause.text)
+	}
+	return v.term
+}
+
 spec_term :: proc(p: ^Prover, s: ^Spec) -> string {
 	switch s.kind {
 	case .Expr:

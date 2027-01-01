@@ -13,7 +13,7 @@ result() {
 }
 result "every contract is checked" "" "$(grep 'not checked' <<<"$built")"
 left=$("$repo/checked.sh" check "$repo/tests/prove/refused" -no-entry-point 2>&1 | sed -n 's/.*(\([0-9]*\)) not checked: .*/\1/p' | sort -n | tr '\n' ' ')
-result "what cannot be read is named" "5 10 16 " "$left"
+result "what cannot be read is named" "5 6 10 16 16 " "$left"
 said=$("$exe" holds 2>&1); result holds "0 " "$? $said"
 while IFS=$'\t' read -r name want; do
 	said=$( { "$exe" "$name" 2>&1; } 2>/dev/null )

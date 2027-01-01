@@ -119,7 +119,7 @@ kind_of_parts :: proc(t: ^Strict_Types, s: string) -> Kind {
 		return .Unknown // the compiler shortened it
 	}
 	worst := Kind.Plain
-	for part in parts_of(s) {
+	for part in type_parts(s) {
 		type := part
 		if strings.has_prefix(s, "struct") {
 			colon := strings.index(part, ": ")
@@ -134,7 +134,7 @@ kind_of_parts :: proc(t: ^Strict_Types, s: string) -> Kind {
 }
 
 // "struct {a: int, b: []u8}" gives {"a: int", "b: []u8"}, "union {int, string}" gives {"int", "string"}.
-parts_of :: proc(s: string) -> []string {
+type_parts :: proc(s: string) -> []string {
 	open := strings.index_byte(s, '{')
 	close := strings.last_index_byte(s, '}')
 	if open < 0 || close < open {

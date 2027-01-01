@@ -106,6 +106,7 @@ Prover :: struct {
 	guessing:  bool,
 	falls:     PState, // what `fallthrough` takes into the next clause
 	dropped:   map[string]bool, // guesses that did not hold
+	endings:   [dynamic]Ending, // loops without `decreases:`
 	refused:   string,
 	refused_c: ^Check,
 	refused_pos: tokenizer.Pos,

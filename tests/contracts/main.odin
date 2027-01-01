@@ -78,6 +78,42 @@ total :: proc(n: int) -> (sum: int) {
 	return
 }
 
+// Stays where it is at 7.
+count_down :: proc(n: int) -> (turns: int) {
+	n := n
+	// decreases: n
+	// invariant: n >= 0
+	for n > 0 {
+		if n != 7 || turns > 20 {
+			n -= 1
+		}
+		turns += 1
+	}
+	return
+}
+
+// Goes past 0 if n is odd.
+by_twos :: proc(n: int) -> (turns: int) {
+	n := n
+	// decreases: n
+	for n != 0 && turns < 20 {
+		n -= 2
+		turns += 1
+	}
+	return
+}
+
+// The loop inside starts anew three times, and its third turn is one too many.
+inner_turns :: proc(s: []int) -> (turns: int) {
+	for _ in 0 ..< 3 {
+		// decreases: 1 - index
+		for _ in s {
+			turns += 1
+		}
+	}
+	return
+}
+
 // A loop whose last turn breaks what the invariant says: seen only once it is done.
 count_up :: proc(n: int) -> (sum: int) {
 	// invariant: sum == i || n != 3
@@ -171,6 +207,7 @@ holds :: proc(n: int) {
 	push(&stack, 7)
 	spoil(&stack, 1)
 	assert(total(4) == 4 && total(0) == 0 && count_up(5) == 6)
+	assert(count_down(6) == 6 && by_twos(4) == 2 && inner_turns(s[:2]) == 6)
 	pick(s)
 	sort(s)
 	sort([]f32{2, 1})
@@ -221,6 +258,12 @@ main :: proc() {
 		total(8 * n)
 	case "loop_end": // breaks: Invariant: sum == i || n != 3
 		count_up(3 * n)
+	case "stays": // breaks: Decreases: n
+		count_down(8 * n)
+	case "below_zero": // breaks: Decreases: n
+		by_twos(3 * n)
+	case "turns": // breaks: Decreases: 1 - index
+		inner_turns(s[:3 * n])
 	case "exists": // breaks: Ensures: exists i in 0..<len(s): s[i] == result
 		s[0] = 3 * n
 		pick(s)

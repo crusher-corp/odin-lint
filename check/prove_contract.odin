@@ -163,8 +163,8 @@ read_leading :: proc(all: ^Prove, info: ^PProc, expects: ^[dynamic]Clause) {
 	}
 }
 
-// The invariants of a loop: directly above it, or first in its body, if no other loop follows them there.
-loop_clauses :: proc(all: ^Prove, c: ^Check, stmt, body: ^ast.Stmt) -> []Clause {
+// What is said of a loop with this word: directly above it, or first in its body, if no other loop follows it there.
+loop_clauses :: proc(all: ^Prove, c: ^Check, stmt, body: ^ast.Stmt, about: string) -> []Clause {
 	lines: [dynamic]int
 	for line := stmt.pos.line - 1; line > 0; line -= 1 {
 		if _, is_comment := all.comments[{c, line}]; !is_comment {
@@ -187,7 +187,7 @@ loop_clauses :: proc(all: ^Prove, c: ^Check, stmt, body: ^ast.Stmt) -> []Clause 
 	clauses: [dynamic]Clause
 	for line in lines {
 		word, colon, rest := strings.partition(comment_at(all, c, line), ":")
-		if word != "invariant" || colon == "" {
+		if word != about || colon == "" {
 			continue
 		}
 		all.used[{c, line}] = true
