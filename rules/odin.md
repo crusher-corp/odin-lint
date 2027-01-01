@@ -76,6 +76,16 @@ A constant string or array takes no variable index: copy it to a variable first.
   Worth it for index arithmetic, packing and containers. If it reports an input that
   breaks a promise, fix the code or state the missing condition; never drop the
   contract to silence it. (`prove`)
+- Write these comments on procedures you add, or whose logic you change. Do not sweep
+  through other code to add them.
+  - Index arithmetic, packing, parsing of sizes, ranges, containers: `requires` and `ensures`.
+  - Audio callbacks and other code that must never wait:
+    `// never: blocking, memory, callbacks, foreign`.
+  - Steps that must give the same result every time, such as a game step that two
+    machines run: `// needs: nothing`, or the few things it may touch.
+  - Nothing on glue, drawing, setup and tools, or where the promise only repeats the code.
+- When the solver could not decide a promise that is right, keep it and put
+  `// lint:ignore prove: reason` above the reported line. `checked.sh` still tests it.
 - Give ids and units their own `distinct` type, so two of them cannot be swapped.
 - Switch over every enum value. `#partial` needs a comment saying why.
 - `#no_bounds_check` only on a measured hot loop, with an assert before the loop that
@@ -92,3 +102,10 @@ Run the project's tests with `-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true`. Withou
 a leaking test still passes. For code that frees memory or shares it between threads,
 also run them with `-sanitize:address`, then `-sanitize:thread`. For code that does
 integer arithmetic on sizes, ids or input, also run odin-lint's `checked.sh test DIR`.
+It checks the contracts as the tests run, too.
+
+After adding or changing a contract, run `checked.sh fuzz DIR` once. It calls each
+procedure that has one with thousands of made-up arguments, and prints the simplest that
+break it. Fix the code or state the missing condition.
+
+`checked.sh` is in the odin-lint folder: `$(dirname "$(realpath ~/.claude/rules/odin.md)")/..`.
