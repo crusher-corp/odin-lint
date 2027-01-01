@@ -50,16 +50,28 @@ Clause :: struct {
 	problem: string, // why it cannot be read
 }
 
+// The line before the one that `offset` is in, and where it starts.
+line_before :: proc(src: string, offset: int) -> (line: string, start: int) {
+	end := strings.last_index_byte(src[:offset], '\n')
+	if end < 0 {
+		return "", 0
+	}
+	start = strings.last_index_byte(src[:end], '\n') + 1
+	return src[start:end], start
+}
+
 // Reads the comments above a procedure.
 read_contract :: proc(all: ^Prove, info: ^PProc) {
 	requires, ensures: [dynamic]Clause
 	makes: [dynamic]string
 	lines: [dynamic]int
-	src := strings.split_lines(info.c.file.src)
+	offset := info.lit.pos.offset
 	for line := info.lit.pos.line - 1; line > 0; line -= 1 {
+		above: string
+		above, offset = line_before(info.c.file.src, offset)
 		if _, is_comment := all.comments[{info.c, line}]; is_comment {
 			append(&lines, line)
-		} else if !strings.has_prefix(strings.trim_space(src[line - 1]), "@") {
+		} else if !strings.has_prefix(strings.trim_space(above), "@") {
 			break
 		}
 	}

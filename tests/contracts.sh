@@ -25,4 +25,13 @@ while IFS=$'\t' read -r name want; do
 	esac
 	sed -n "${line}p" "$main" 2>/dev/null | grep -qF -- "$written" || { echo "BAD  $name: wrong line $line"; bad=1; }
 done < <(sed -n 's/^\tcase "\(.*\)": \/\/ breaks: \(.*\)$/\1\t\2/p' "$main")
+
+# A file with very many procedures, such as the bindings of an engine, must not need memory for lines times procedures.
+many="$repo/build/many_procedures"; mkdir -p "$many"
+{
+	echo 'package many_procedures'
+	for ((i = 0; i < 16000; i++)); do printf '\n// requires: a > 0\np%d :: proc(a: int) {}\n' "$i"; done
+} >"$many/many.odin"
+said=$(ulimit -v 4000000; "$repo/checked.sh" check "$many" -no-entry-point 2>&1 | grep -v '^checked: ')
+result "many procedures in one file" "" "$said"
 exit $bad

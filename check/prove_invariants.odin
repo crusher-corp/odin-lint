@@ -2,6 +2,7 @@ package odin_lint
 
 import "core:fmt"
 import "core:odin/ast"
+import "core:odin/tokenizer"
 import "core:slice"
 import "core:strings"
 
@@ -47,7 +48,7 @@ collect_struct_rules :: proc(all: ^Prove, c: ^Check) {
 			return
 		}
 		rules := Struct_Rules{c = found.c}
-		read_struct_rules(found.all, &rules, type, name.pos.line)
+		read_struct_rules(found.all, &rules, type, name.pos)
 		if len(rules.lines) == 0 {
 			return
 		}
@@ -63,13 +64,13 @@ collect_struct_rules :: proc(all: ^Prove, c: ^Check) {
 }
 
 @(private = "file")
-read_struct_rules :: proc(all: ^Prove, rules: ^Struct_Rules, type: ^ast.Struct_Type, first: int) {
-	src := strings.split_lines(rules.c.file.src)
-	defer delete(src)
-	start := first
+read_struct_rules :: proc(all: ^Prove, rules: ^Struct_Rules, type: ^ast.Struct_Type, name: tokenizer.Pos) {
+	start, offset := name.line, name.offset
 	for start > 1 {
+		above: string
+		above, offset = line_before(rules.c.file.src, offset)
 		_, is_comment := all.comments[{rules.c, start - 1}]
-		if !is_comment && !strings.has_prefix(strings.trim_space(src[start - 2]), "@") {
+		if !is_comment && !strings.has_prefix(strings.trim_space(above), "@") {
 			break
 		}
 		start -= 1

@@ -66,7 +66,8 @@ for ((i = 0; i < ${#queue[@]}; i++)); do
 	said="$("$odin" check "$dir" -no-entry-point -max-error-count:500 -export-semantics:json \
 		-export-semantics-file:"$sem" "${collections[@]}" $(printf '%s\n' "${flags[@]}" | grep '^-define:') 2>&1)" ||
 		{ echo "$said" >&2; exit 2; }
-	more="$("$bin" "$sem" -checked:"$out" "${collections[@]}" "${fuzz[@]}")" || exit 2
+	more="$("$bin" "$sem" -checked:"$out" "${collections[@]}" "${fuzz[@]}")" ||
+		{ echo "checked.sh: $bin stopped with status $? on $dir" >&2; exit 2; }
 	fuzz=() # only the package itself
 	while IFS= read -r found; do [ -z "$found" ] || queue+=("$found"); done <<<"$more"
 done
