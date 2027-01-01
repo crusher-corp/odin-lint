@@ -52,6 +52,7 @@ Event_Kind :: enum {
 	Call, // after its arguments were evaluated
 	Return, // after its results were evaluated, before deferred statements run
 	Exit, // the procedure is left by `return` or `or_return`, after deferred statements ran
+	Branch, // a path that is taken only if the condition `node` came out as `holds`
 }
 
 Event :: struct {
@@ -72,6 +73,8 @@ Event :: struct {
 	at:        int, // Exit: offset of what leaves
 	old_fact:  Fact, // Write: the fact the target had before
 	had_old:   bool, // Write: whether it had one
+	holds:     bool, // Branch: what the condition came to
+	failed:    bool, // Branch: `node` is no condition but the operand of an or_return, or_break or or_continue that left
 }
 
 Flow :: struct {
@@ -247,7 +250,7 @@ eval :: proc(f: ^Flow, expr: ^ast.Expr, use := Use.Value) {
 		if e.op.kind == .And {
 			eval_target(f, e.expr)
 			place, ok := place_of(f.c, e.expr)
-			emit(f, {kind = .Address, node = expr, place = place, has_place = ok})
+			emit(f, {kind = .Address, node = expr, place = place, has_place = ok, use = use})
 		} else {
 			eval(f, e.expr)
 		}
@@ -275,15 +278,18 @@ eval :: proc(f: ^Flow, expr: ^ast.Expr, use := Use.Value) {
 		eval(f, e.expr, use)
 		settle_failure(f)
 		// That path ends here. Only what its deferred statements and the exit reported matters.
-		left := leave(f, 0) // before `staying` is taken: it runs the deferred statements on the current map
-		staying := f.state
-		f.state = left
+		staying := clone_state(f.state)
+		emit(f, {kind = .Branch, node = e.expr, failed = true})
+		run_defers(f, 0)
 		emit(f, {kind = .Exit, at = e.pos.offset})
 		f.state = staying
 		f.settled = nil
 	case ^ast.Or_Branch_Expr:
 		eval(f, e.expr, use)
+		staying := clone_state(f.state)
+		emit(f, {kind = .Branch, node = e.expr, failed = true})
 		branch(f, e.token.kind == .Or_Break, label_text(e.label))
+		f.state = staying
 	case ^ast.Type_Assertion:
 		eval(f, e.expr, use)
 	case ^ast.Type_Cast:
@@ -768,9 +774,11 @@ exec_if :: proc(f: ^Flow, s: ^ast.If_Stmt) {
 		exec(f, holds ? s.body : s.else_stmt)
 	} else {
 		before := clone_state(f.state)
+		emit(f, {kind = .Branch, node = s.cond, holds = true})
 		exec(f, s.body)
 		after_body := f.state
 		f.state = before
+		emit(f, {kind = .Branch, node = s.cond, holds = false})
 		exec(f, s.else_stmt)
 		f.state = join(after_body, f.state)
 	}
@@ -816,7 +824,10 @@ exec_loop :: proc(f: ^Flow, loop: Loop) {
 		start := clone_state(f.state)
 		eval(f, loop.cond)
 		if loop.ranged || loop.cond != nil {
-			append(&exits, clone_state(f.state))
+			append(&exits, loop_exit(f, loop.cond))
+		}
+		if loop.cond != nil {
+			emit(f, {kind = .Branch, node = loop.cond, holds = true})
 		}
 		bind_loop_values(f, loop)
 		exec(f, loop.body)
@@ -830,10 +841,21 @@ exec_loop :: proc(f: ^Flow, loop: Loop) {
 		eval(f, loop.cond)
 	}
 	if loop.ranged || loop.cond != nil {
-		append(&exits, clone_state(f.state))
+		append(&exits, loop_exit(f, loop.cond))
 	}
 	f.state = join_all(State{dead = true}, exits[:])
 	f.state = join_all(f.state, pop(&f.frames).breaks[:])
+}
+
+// The state in which the loop ends because its condition no longer holds.
+loop_exit :: proc(f: ^Flow, cond: ^ast.Expr) -> State {
+	staying := clone_state(f.state)
+	if cond != nil {
+		emit(f, {kind = .Branch, node = cond, holds = false})
+	}
+	left := f.state
+	f.state = staying
+	return left
 }
 
 bind_loop_values :: proc(f: ^Flow, loop: Loop) {

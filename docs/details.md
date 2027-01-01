@@ -34,12 +34,14 @@ names and types from the compiler.
 - `nil`: a pointer followed before anything looked at it, when it came from a procedure with a
   `return nil`, or from `&m[key]` on a map that may not have the key.
 - `needs`: a procedure that touches more than the comment above it allows, see [Needs](#needs).
+- `must`: a file, socket, thread or anything else with an opener that is still open when nobody can close it any more,
+  see [Must close](#must-close).
 
 `leak` stays silent where it cannot be sure: memory kept in fields or elements, a free under a
 condition, procedures that may run with another `context.allocator`, and `main`. An allocator set
 by another package is not seen, so code meant for an arena can be reported.
 `freed` and `stale` do not look inside called procedures, so they miss a pointer that a call
-made stale. Every rule but `needs` sees one file at a time.
+made stale. Every rule but `needs` and `must` sees one file at a time.
 
 ### Arenas
 
@@ -52,6 +54,34 @@ An arena is known by the variable or field it is kept in. Not seen: a reset insi
 that a called procedure took from an arena on its own.
 On 2026-12-31 the rule read about 240 packages, Odin's own and private ones, and reported nothing new in them. So it is
 quiet, but only the planted cases show what it catches.
+
+### Must close
+
+A comment above the procedure that opens names the one that closes, or several with commas between them:
+
+```odin
+// must: close
+open :: proc(t: ^Transport, port: int) -> Error
+```
+
+Whoever opens a local that way has to close it or hand it on, on every path. Reported are a path that leaves with it
+open, a second opening or a new value while it is open, a loop that comes round again, and a handle dropped at once.
+Handing on means returning it, storing it, or passing it to a procedure that closes or keeps it. A path on which the
+opening failed owes nothing. After `testing.expect(t, !open(&t, 1))` it counts as failed.
+
+What is held is the first result if the closer takes it, else the last pointer that opener and closer both take. A mark
+that fits neither is reported, and so is one for a numbered part, as in `view_open(it, view)` and `view_close(it, view)`.
+
+The openers of `core:os`, `core:net`, `core:thread`, `core:dynlib`, `core:mem/virtual` and `core:sys/linux` need no mark.
+
+Not seen: what is opened into a field, an element, a global, a parameter or a named result; a close under a condition
+that has nothing to do with the opening; a second thing opened in the same variable with another closer; and `main`. A
+procedure that opens something and returns it owes its caller a mark of its own, or the caller is not checked.
+Closing twice is not reported.
+
+On 2026-12-31 the rule read about 330 real packages without marks and reported one thing, threads that live as long as
+the program. In a copy of a networking library with about 95 openers marked, it reported five, all true and all in
+tests and benchmarks: `open(&a) || open(&b)`, where the first stays open if the second fails.
 
 ### Needs
 

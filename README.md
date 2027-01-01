@@ -72,6 +72,8 @@ and what a proof does not cover.
 - **A check after every edit.** Runs the compiler with its strict flags, then looks for bugs the compiler lets through:
   use after free, stale pointers, memory used after its arena was reset, leaks, ignored errors, nil pointers and data
   shared between threads without a lock.
+- **Nothing left open.** Files, sockets and threads that some path forgets to close are reported. `// must: close` above
+  your own `open` asks the same of everyone who calls it.
 - **Limits on what a procedure may touch.** `// needs: nothing` above a procedure says that it uses no files, clock, random
   numbers, globals or heap memory. `// needs: files, clock` allows those two. `// never: blocking, network` forbids those and
   leaves the rest free. Whatever it calls in its package counts too.

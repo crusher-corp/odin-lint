@@ -14,4 +14,5 @@ RULES := [?]Rule {
 	{"ignored", rule_ignored},
 	{"nil", rule_nil},
 	{"needs", rule_needs},
+	{"must", rule_must},
 }
