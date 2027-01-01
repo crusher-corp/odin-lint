@@ -424,6 +424,8 @@ For every input that meets the `requires`, a proved procedure
 
 ### What it does not cover
 
+- What happens inside a library procedure. `slice.last` needs a slice that is not empty and `mem.copy` needs a length that
+  fits, but those procedures have no contract, so a proof does not check it.
 - That a loop without a `decreases` ends. `-prove:all` tries to show it from the condition of the loop, and lists those
   where it cannot. Most of them do end, so this is no finding.
 - That a procedure that calls itself ever stops doing so.

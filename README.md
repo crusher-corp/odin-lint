@@ -64,8 +64,9 @@ middle :: proc(lo, hi: int) -> int {
 ```
 
 A proved procedure also never reads past the end of an array, follows a nil pointer, overflows, divides by zero or fails
-an `assert`, for any input that meets its `requires`. [docs/details.md](docs/details.md#proofs) explains loops, structs
-and what a proof does not cover.
+an `assert`, for any input that meets its `requires`. That holds for your code, not inside the library procedures it calls:
+`slice.last` of an empty slice still stops the program. [docs/details.md](docs/details.md#proofs) explains loops, structs
+and what else a proof does not cover.
 
 ## What you get
 
@@ -208,9 +209,15 @@ That does not make the two equal. The rules here were improved until they caught
 they caught 17 at first, before they were improved for those too. So a bug in a form that nobody thought of can get
 past, and Rust refuses a whole kind of bug in every form.
 
-**Bugs that people really made.** From Odin's own history we took fixes and looked at the code before and after each. Of 27
-fixes that were never looked at while the rules were written, one was for a memory bug. It was caught. That is too few
-to give a rate. Most of the rest were mistakes in logic or maths, which no rule here looks for.
+**Bugs that people really made.** Here it is weak. We took 93 fixes from 45 public repositories, chosen before the linter saw
+any of them, and ran it on the code from before each fix. In 37 the code still compiled. It caught 1 of those 37: 1 of 16
+memory bugs, and none of the 9 pointers that outlived their memory, 5 nil pointers, 5 mistakes in logic, 1 race and 1
+error that was not handled. Most of them cross a border it does not see over, such as a `destroy` procedure that forgets
+one field, or a library call that keeps what it is given.
+
+It also reports things that nobody would fix. Of 60 reports picked at random from that code, 22 were right and 7 were wrong.
+The other 31 were results that the code drops on purpose, such as the error of closing a file. The `logic` rule was added
+later and is not in these numbers.
 
 **Helping a model get there faster.** Not shown yet. In one small trial, a model that was given the rules and the error help
 needed more tries than one without them: 22 against 18, for 12 programs. In Rust it needed 12. The trial did not test the
