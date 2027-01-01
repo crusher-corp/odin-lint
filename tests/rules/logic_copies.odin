@@ -1,6 +1,7 @@
 package logic_copy_cases
 
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:strings"
 
@@ -54,6 +55,21 @@ flat :: proc(v: Vec) -> Vec {
 	return {v.x, v.x, v.x}
 }
 
+// The rows of a turned matrix: the `x` of `m.x` is another one than that in `a.x`.
+turned :: proc(a, b, c: Vec) -> [3][3]f32 {
+	x, y, z := a, b, c
+	return {{x.x, y.x, z.x}, {x.y, y.y, z.y}, {x.z, y.z, z.z}}
+}
+
+Span :: struct {
+	kind:     int,
+	from, to: int,
+}
+
+empty_span :: proc(s: Span) -> Span {
+	return {kind = s.kind, from = s.from, to = s.from}
+}
+
 // --- arguments ---
 
 area :: proc(width, height: int, name: string) -> int {
@@ -67,6 +83,15 @@ area_turned :: proc(width, height: int) -> int {
 
 area_right :: proc(width, height: int) -> int {
 	return area(width, height, "right") + area(height, height, "square")
+}
+
+area_both_ways :: proc(width, height: int) -> int {
+	return area(width, height, "right") + area(height, width, "turned")
+}
+
+// The angle from the y axis.
+bearing :: proc(v: Vec) -> f32 {
+	return math.atan2(v.x, v.y)
 }
 
 needle_first :: proc(s, substr: string) -> bool {
@@ -90,10 +115,15 @@ copied :: proc(a, b: []int, c, d: []byte, p, q: ^Vec) {
 	mem.copy(raw_data(c), raw_data(d), len(c))
 	mem.copy(raw_data(a), raw_data(b), len(a) * size_of(int))
 	mem.copy(p, q, size_of(p^))
+	mem.set(raw_data(c), 1, len(a)) // a byte for each of them
 }
 
 stem :: proc(name: string) -> string {
 	return strings.trim_right(name, ".odin") // want
+}
+
+digits :: proc(s: string) -> string {
+	return strings.trim_left(s, "0123456789abcdefABCDEF")
 }
 
 trimmed :: proc(name: string) -> string {

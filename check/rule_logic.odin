@@ -57,6 +57,9 @@ logic_visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		if_chain(l, n)
 	case ^ast.Switch_Stmt:
 		switch_chain(l, n)
+	case ^ast.Or_Else_Expr:
+		// The compiler takes `a or_else b if c else d` as `(a or_else b) if c else d`, the parser here does not.
+		l.chained[n.y] = true
 	case ^ast.Ternary_If_Expr:
 		same_choice(l, n)
 	case ^ast.Binary_Expr:

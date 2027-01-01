@@ -93,6 +93,13 @@ copied_size :: proc(l: ^Logic, call: ^ast.Call_Expr, callee: Callee) {
 		switch item := element_type(type_of(l.c, list)); item {
 		case "", "u8", "i8", "byte", "bool", "b8":
 		case:
+			to := ast.unparen_expr(call.args[0])
+			if inner, is_call := to.derived.(^ast.Call_Expr); is_call && len(inner.args) == 1 {
+				to = inner.args[0] // `raw_data(xs)`
+			}
+			if !strings.has_suffix(type_of(l.c, to), item) {
+				return // a list of bytes, one for each item of this one
+			}
 			report(l.c, size.pos, "`%s` counts items of type `%s`, and `%s` takes bytes", text_of(l.c, size), item, callee.called)
 		}
 		return
@@ -125,6 +132,9 @@ trimmed_word :: proc(l: ^Logic, call: ^ast.Call_Expr, callee: Callee) {
 		return
 	}
 	letters := set.tok.text[1:len(set.tok.text) - 1]
+	if strings.contains(letters, "abc") || strings.contains(letters, "ABC") {
+		return // digits of base 16, the alphabet
+	}
 	words, twice := 0, false
 	for letter, i in letters {
 		words += letter >= 'a' && letter <= 'z' || letter >= 'A' && letter <= 'Z' ? 1 : 0

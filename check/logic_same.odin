@@ -14,9 +14,9 @@ same_sides :: proc(l: ^Logic, n: ^ast.Binary_Expr) {
 	if _, is_fixed := fixed_of(l.c, n.left); is_fixed {
 		return // `1 - 1` in a table
 	}
-	is_equality := n.op.kind == .Cmp_Eq || n.op.kind == .Not_Eq
-	if is_equality && (is_generic(l.c, n.pos.offset) || !is_never_nan(l, n.left)) {
-		return
+	is_mask := n.op.kind == .And || n.op.kind == .Or
+	if !is_mask && (is_generic(l.c, n.pos.offset) || !is_never_nan(l, n.left)) {
+		return // `x - x` of a float asks whether it is finite, as `x == x` asks for NaN
 	}
 	report(l.c, n.pos, "both sides of `%s` are `%s`", n.op.text, text_of(l.c, ast.unparen_expr(n.left)))
 }
@@ -65,6 +65,9 @@ logic_chain :: proc(l: ^Logic, n: ^ast.Binary_Expr) {
 	}
 	parts := chain_parts(n, op)
 	copied_items(l, parts)
+	if op == .And {
+		both_bounds(l, parts)
+	}
 	for part, j in parts {
 		for other, i in parts[:j] {
 			if !all_plain(l.c, parts[i:j + 1]) {
@@ -81,6 +84,20 @@ logic_chain :: proc(l: ^Logic, n: ^ast.Binary_Expr) {
 				report(l.c, part.pos, "`%s` or `%s` is always true", text_of(l.c, other), text_of(l.c, part))
 			} else if op == .And && is_same_way(a, b) && (never_both(l, a, opposite(b)) || never_both(l, b, opposite(a))) {
 				report(l.c, part.pos, "`%s` and `%s`: one of them says it all", text_of(l.c, other), text_of(l.c, part))
+			}
+		}
+	}
+}
+
+// `0 <= b && b < 10` names both ends, also where the type has the lower one already.
+@(private = "file")
+both_bounds :: proc(l: ^Logic, parts: []^ast.Expr) {
+	for part, i in parts {
+		a := atom_of(l, part) or_continue
+		for other in parts[i + 1:] {
+			b := atom_of(l, other) or_continue
+			if is_other_way(a, b) && !never_both(l, a, b) {
+				l.chained[part], l.chained[other] = true, true
 			}
 		}
 	}
@@ -183,7 +200,7 @@ same_branches :: proc(l: ^Logic, n: ^ast.If_Stmt) {
 }
 
 same_choice :: proc(l: ^Logic, n: ^ast.Ternary_If_Expr) {
-	if is_same(l, n.x, n.y) {
+	if is_same(l, n.x, n.y) && n not_in l.chained {
 		report(l.c, n.pos, "both choices are `%s`, so `%s` decides nothing", text_of(l.c, n.x), text_of(l.c, n.cond))
 	}
 }
@@ -226,25 +243,11 @@ leaves :: proc(body: ^ast.Block_Stmt) -> bool {
 
 // --- assignments ---
 
-// `a.x = a.x`, `a.x, a.y = b.x, a.y`, and `a += a + b`.
-self_assigned :: proc(l: ^Logic, n: ^ast.Assign_Stmt) {
-	if len(n.lhs) != len(n.rhs) {
-		return
-	}
-	if n.op.kind == .Eq {
-		for target, i in n.lhs {
-			if is_same(l, target, n.rhs[i]) && is_plain(l.c, target) {
-				report(l.c, target.pos, "`%s` is assigned to itself", text_of(l.c, target))
-			}
-		}
-		return
-	}
-	sum, ok := ast.unparen_expr(n.rhs[0]).derived.(^ast.Binary_Expr)
-	if !ok || !is_plain(l.c, n.lhs[0]) || !(n.op.kind == .Add_Eq && sum.op.kind == .Add || n.op.kind == .Sub_Eq && sum.op.kind == .Sub) {
-		return
-	}
-	if is_same(l, n.lhs[0], sum.left) {
-		report(l.c, n.pos, "`%s` counts twice here, as `%s` takes it too", text_of(l.c, n.lhs[0]), n.op.text)
+// `a.x = a.x`. In `a, b = 0, b` it says on purpose what stays.
+self_assigned :: proc(l: ^Logic, stmt: ^ast.Stmt) {
+	target, value, ok := single_assignment(stmt)
+	if ok && is_same(l, target, value) && is_plain(l.c, target) {
+		report(l.c, target.pos, "`%s` is assigned to itself", text_of(l.c, target))
 	}
 }
 
@@ -257,16 +260,13 @@ single_assignment :: proc(stmt: ^ast.Stmt) -> (target, value: ^ast.Expr, ok: boo
 	return n.lhs[0], n.rhs[0], true
 }
 
-// `s.x = a` and right after it `s.x = b`. Also `x := x`, the way to a parameter that can be written, before `x = b`.
+// `s.x = a` and right after it `s.x = b`
 assigned_twice :: proc(l: ^Logic, before, stmt: ^ast.Stmt) {
 	target, value, ok := single_assignment(stmt)
 	if !ok {
 		return
 	}
 	first, _, is_assigned := single_assignment(before)
-	if decl, is_decl := before.derived.(^ast.Value_Decl); is_decl && len(decl.names) == 1 && len(decl.values) == 1 {
-		first, is_assigned = decl.names[0], is_same(l, decl.names[0], decl.values[0])
-	}
 	if !is_assigned || !is_same(l, target, first) || !is_plain(l.c, target) {
 		return
 	}

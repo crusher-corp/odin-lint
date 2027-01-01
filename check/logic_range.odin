@@ -414,11 +414,23 @@ ends_before :: proc(a, b: Atom) -> bool {
 
 // Two lower limits or two upper limits for the same number.
 is_same_way :: proc(a, b: Atom) -> bool {
+	same, ok := same_limits(a, b)
+	return ok && same
+}
+
+// A lower and an upper limit for the same number.
+is_other_way :: proc(a, b: Atom) -> bool {
+	same, ok := same_limits(a, b)
+	return ok && !same
+}
+
+@(private = "file")
+same_limits :: proc(a, b: Atom) -> (same, ok: bool) {
 	b := b
 	if !same_subject(a, &b) || len(a.right) > 0 || a.outside || b.outside || is_point(a) || is_point(b) {
-		return false
+		return
 	}
-	return math.is_inf(a.low, -1) == math.is_inf(b.low, -1)
+	return math.is_inf(a.low, -1) == math.is_inf(b.low, -1), true
 }
 
 // Whether a float that is no number at all would slip through both `a` and `b`.

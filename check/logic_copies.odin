@@ -76,12 +76,15 @@ forgotten_name :: proc(l: ^Logic, above, line: []tokenizer.Token) {
 	old, new := above[first].text, line[first].text
 	changed, kept := 0, 0
 	left: tokenizer.Token
+	use := use_of(line, first)
 	for word, i in above {
 		switch {
 		case word.text != old:
 			if word.text != line[i].text {
 				return // something else is different too
 			}
+		case use_of(line, i) != use:
+			return // the `x` in `x.y` is another one than that in `v.x`
 		case line[i].text == new:
 			changed += 1
 		case line[i].text == old:
@@ -102,6 +105,17 @@ forgotten_name :: proc(l: ^Logic, above, line: []tokenizer.Token) {
 			old,
 		)
 	}
+}
+
+// What a name is there for: a field of something, something with fields, both or neither.
+@(private = "file")
+use_of :: proc(line: []tokenizer.Token, at: int) -> (use: [2]bool) {
+	use[0] = at > 0 && line[at - 1].kind == .Period
+	if at + 1 < len(line) {
+		next := line[at + 1].kind
+		use[1] = next == .Period || next == .Open_Bracket || next == .Open_Paren || next == .Pointer
+	}
+	return
 }
 
 // `x = v.x`, `y = v.y`, `z = v.y`: two places go through the lines in step, and one line is out of it.
@@ -144,16 +158,23 @@ is_key :: proc(lines: Lines, at: int) -> bool {
 	return true
 }
 
+// A coordinate or an index. Fields with longer names are given the same value on purpose all the time.
 @(private = "file")
 is_step :: proc(line: []tokenizer.Token, at: int) -> bool {
-	return line[at].kind == .Ident || line[at].kind == .Integer && at > 0 && line[at - 1].kind == .Open_Bracket
+	#partial switch line[at].kind {
+	case .Ident:
+		return len(line[at].text) == 1
+	case .Integer:
+		return at > 0 && line[at - 1].kind == .Open_Bracket
+	}
+	return false
 }
 
 // The only line in which `place` differs from `key`, where it has the key of a line next to it.
 @(private = "file")
 line_out_of_step :: proc(lines: Lines, key, place: int) -> (found: int, ok: bool) {
 	found = -1
-	if place == key || !is_step(lines[0], place) || lines[0][key].kind != lines[0][place].kind {
+	if place == key || !is_step(lines[0], place) || !use_of(lines[0], place)[0] && lines[0][place].kind == .Ident || lines[0][key].kind != lines[0][place].kind {
 		return
 	}
 	for line, i in lines {
@@ -202,7 +223,8 @@ component_twice :: proc(l: ^Logic, items: []^ast.Expr) {
 
 // --- arguments ---
 
-// `area(height, width)` for `area :: proc(width, height: int)`
+// `area(height, width)` for `area :: proc(width, height: int)`. Not when the procedure calls it the right way round as
+// well: then it wants both. Short names are `a` and `b`, or the `x` and `y` of an angle from the other axis.
 swapped_arguments :: proc(l: ^Logic, call: ^ast.Call_Expr) {
 	callee, ok := callee_of(l.c, call)
 	if !ok || len(call.args) < 2 {
@@ -212,10 +234,10 @@ swapped_arguments :: proc(l: ^Logic, call: ^ast.Call_Expr) {
 		b := name_of_value(arg)
 		for other, i in call.args[:j] {
 			a := name_of_value(other)
-			if a == "" || b == "" || a == b {
+			if max(len(a), len(b)) < 3 || a == "" || b == "" || a == b {
 				continue
 			}
-			if parameter_name(l.c, callee, i) == b && parameter_name(l.c, callee, j) == a {
+			if parameter_name(l.c, callee, i) == b && parameter_name(l.c, callee, j) == a && !is_called_right(l.c, call, i, j) {
 				report(
 					l.c,
 					other.pos,
@@ -228,6 +250,37 @@ swapped_arguments :: proc(l: ^Logic, call: ^ast.Call_Expr) {
 			}
 		}
 	}
+}
+
+// Whether another call in the same procedure has the two in the order of the parameters.
+@(private = "file")
+is_called_right :: proc(c: ^Check, call: ^ast.Call_Expr, i, j: int) -> bool {
+	Search :: struct {
+		call:  ^ast.Call_Expr,
+		name:  string,
+		i, j:  int,
+		found: bool,
+		c:     ^Check,
+	}
+	visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+		if node == nil {
+			return nil
+		}
+		search := (^Search)(v.data)
+		if other, ok := node.derived.(^ast.Call_Expr); ok && len(other.args) > search.j && text_of(search.c, other.expr) == search.name {
+			a, b := name_of_value(search.call.args[search.i]), name_of_value(search.call.args[search.j])
+			search.found ||= name_of_value(other.args[search.i]) == b && name_of_value(other.args[search.j]) == a
+		}
+		return v
+	}
+	search := Search{call, text_of(c, call.expr), i, j, false, c}
+	v := ast.Visitor{visit, &search}
+	for p in c.procs {
+		if p.lit.pos.offset <= call.pos.offset && call.pos.offset < p.lit.end.offset {
+			ast.walk(&v, p.lit)
+		}
+	}
+	return search.found
 }
 
 @(private = "file")

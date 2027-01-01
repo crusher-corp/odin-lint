@@ -138,3 +138,24 @@ takes_the_first :: proc(xs: []int) -> int {
 	}
 	return 0
 }
+
+// The first one, or nothing where the list cannot be read.
+first_read :: proc(xs: []int, is_open: bool) -> int {
+	for x in xs {
+		if !is_open {
+			return 0
+		}
+		return x
+	}
+	return 0
+}
+
+in_blocks :: proc(xs: []int) -> (sum: int) {
+	at := 0
+	for at < len(xs) {
+		for end := min(at + 16, len(xs)); at < end; at += 1 {
+			sum += xs[at]
+		}
+	}
+	return
+}

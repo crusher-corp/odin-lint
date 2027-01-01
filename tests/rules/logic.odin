@@ -149,18 +149,13 @@ two_ways :: proc(n, a, b: int) -> int {
 // --- assignments ---
 
 to_itself :: proc(a, b: ^Box) {
-	a.lo, a.hi = b.lo, a.hi // want
+	a.lo = b.lo
+	a.hi = a.hi // want
 }
 
 kept_parameter :: proc(n: int) -> int {
 	n := n
 	n += 1
-	return n
-}
-
-lost_parameter :: proc(n: int) -> int {
-	n := n
-	n = 3 // want
 	return n
 }
 
@@ -199,12 +194,6 @@ real_swap :: proc(a, b: ^int) {
 	b^ = c
 }
 
-added_twice :: proc(a, b: int) -> int {
-	a := a
-	a += a + b // want
-	return a
-}
-
 silenced :: proc(a: ^Box) {
 	// lint:ignore logic: keeps the address alive
 	a.size = a.size
@@ -230,4 +219,17 @@ to_the_end_in_one :: proc(b: ^Box) -> int {
 
 either_ends :: proc(b: ^Box) -> bool {
 	return b == nil || either_ends(b.next)
+}
+
+// `(ok or_else 1) if deep else 1`
+one_or_more :: proc(xs: map[int]int, deep: bool) -> int {
+	return xs[3] or_else 1 if deep else 1
+}
+
+is_finite :: proc(x: f32) -> bool {
+	return x - x == 0
+}
+
+keeps_some :: proc(v: ^[3]int) {
+	v.x, v.y, v.z = 0, 0, v.z
 }

@@ -143,3 +143,7 @@ same_twice :: proc(a, b: int) -> int {
 limits :: proc(n, a: int) -> int {
 	return clamp(n, 0, 10) + min(10, max(0, n)) + max(n, a)
 }
+
+one_digit :: proc(b: u8) -> bool {
+	return !(0 <= b && b < 10)
+}

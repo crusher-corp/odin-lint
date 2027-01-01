@@ -13,7 +13,7 @@ logic_loop :: proc(l: ^Logic, n: ^ast.For_Stmt) {
 	if n.cond == nil {
 		return
 	}
-	one_round(l, n.pos.offset, n.body)
+	one_round(l, n.body, nil)
 	names, ok := own_names(l.c, n.cond)
 	if !ok || len(names) == 0 {
 		return
@@ -33,7 +33,7 @@ logic_loop :: proc(l: ^Logic, n: ^ast.For_Stmt) {
 			entity(l.c, counter).name,
 			text_of(l.c, n.cond),
 		)
-	case is_counted && is_stepped && counter != stepped && has_name(names, counter) && !writes(l.c, n.body, counter):
+	case is_counted && is_stepped && counter != stepped && has_name(names, counter) && !has_name(names, stepped) && !writes(l.c, n.body, counter):
 		report(
 			l.c,
 			n.post.pos,
@@ -72,14 +72,14 @@ counts_away :: proc(l: ^Logic, n: ^ast.For_Stmt, counter: i32) {
 // A loop over a list that looks at one item and leaves either way.
 logic_range_loop :: proc(l: ^Logic, n: ^ast.Range_Stmt) {
 	if !strings.has_prefix(strings.trim_prefix(type_of(l.c, n.expr), "^"), "map") {
-		one_round(l, n.pos.offset, n.body)
+		one_round(l, n.body, n.vals)
 	}
 }
 
 // Leaving without a question is how the first item is taken, or how a block with a way out is made. So this asks for a
-// choice in which each way leaves.
+// choice in which each way leaves, and in a loop over a list, one about the item.
 @(private = "file")
-one_round :: proc(l: ^Logic, at: int, body: ^ast.Stmt) {
+one_round :: proc(l: ^Logic, body: ^ast.Stmt, items: []^ast.Expr) {
 	block, ok := body.derived.(^ast.Block_Stmt)
 	if !ok || !leaves(block) && !leaves_either_way(block) || goes_on(body) {
 		return
@@ -88,13 +88,23 @@ one_round :: proc(l: ^Logic, at: int, body: ^ast.Stmt) {
 	for stmt in block.stmts {
 		choice := stmt.derived.(^ast.If_Stmt) or_continue
 		if inner, is_block := choice.body.derived.(^ast.Block_Stmt); is_block {
-			choices ||= leaves(inner)
+			choices ||= leaves(inner) && asks_about(l, choice.cond, items)
 		}
 	}
 	if choices {
 		last := block.stmts[len(block.stmts) - 1]
 		report(l.c, last.pos, "this loop ends in its first round whatever it finds: line %d leaves it", last.pos.line)
 	}
+}
+
+@(private = "file")
+asks_about :: proc(l: ^Logic, cond: ^ast.Expr, items: []^ast.Expr) -> bool {
+	for item in items {
+		if mentions(l, cond, words_of(l, item)) {
+			return true
+		}
+	}
+	return len(items) == 0
 }
 
 @(private = "file")
