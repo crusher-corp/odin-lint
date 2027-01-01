@@ -808,3 +808,20 @@ points_there_from_the_last_turn :: proc() {
 	thread.join(t)
 	thread.destroy(t)
 }
+
+shelf_lock: sync.Mutex
+shelf: [4]int
+
+put_on_shelf :: proc(at: int, value: int) {
+	sync.lock(&shelf_lock)
+	defer sync.unlock(&shelf_lock)
+	shelf[at] = value
+}
+
+// The lock is a global, and no argument of the call leads to it.
+fill_shelf :: proc() {
+	put_on_shelf(at = 0, value = 1)
+	sync.lock(&shelf_lock)
+	put_on_shelf(at = 1, value = 2) // want
+	sync.unlock(&shelf_lock)
+}

@@ -82,8 +82,11 @@ It can also be wrong where two conditions always go together and it does not kno
 
 `freed`, `stale`, `leak`, `nil` and `values` look into the procedures a call reaches, as long as they are in the same
 package. So they know that `kill_boss(&level)` frees `level.boss`, or that `spawn(&world)` may move `world.items`. What a
-procedure of another package does to its arguments is mostly unknown, and then they stay silent. `shared` follows threads within one
-file, and the order of locks through the package.
+procedure of another package does to its arguments is mostly unknown, and then they stay silent. `shared` follows threads, and
+the order of locks, through the files of one package too.
+
+In a very large package `shared` leaves out the longest ways through the program, and says nothing about them. If the linter
+would need more than 4 GB of memory it stops, says so and exits with status 2.
 
 ### Loops that change their list
 
@@ -501,8 +504,9 @@ Collections come from an `ols.json` above the file. One that is not listed there
 `wire:codec` is `wire/codec`, or else `codec`, in the nearest of them that has every package the file imports from
 `wire`. If there is none, the hook reports that it could not check the file.
 
-`odin-check.sh` reports findings on changed lines only, except for `needs`: there a change in one file can break the
-comment in another, so it reads the whole package and shows all of them.
+`odin-check.sh` reports findings on changed lines only, with two exceptions. A change in one file can break a `needs` comment
+in another, so it reads the whole package and shows all of them. It shows a race when either side is on a changed line, and
+reads the whole package when a file of it imports `core:thread`.
 
 If a package has contracts, `odin-check.sh` also proves them, in at most 20 seconds (`ODIN_PROVE_TIMEOUT`). Without z3, or
 when the time is up, it says so and lets the edit pass.

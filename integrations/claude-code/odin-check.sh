@@ -150,9 +150,10 @@ mkdir -p "$(dirname "$slot")"
 if command -v flock >/dev/null; then exec 9>"$slot.lock"; flock 9; fi
 semantics="$slot.json"
 : >"$semantics" # odin leaves an old file in place when it cannot write a new one
-# A `// needs:` or `// never:` comment speaks for everything below its procedure, so then the checker gets the whole package.
+# A `// needs:` or `// never:` comment speaks for everything below its procedure, and a thread can race with code in
+# another file, so then the checker gets the whole package.
 seen=("-export-semantics-for:$file")
-[ "$target" = "$pkg" ] && grep -qsE '^[[:space:]]*// ?(needs|never):' "$pkg"/*.odin && seen=()
+[ "$target" = "$pkg" ] && grep -qsE '^[[:space:]]*// ?(needs|never):|^import .*"core:thread"' "$pkg"/*.odin && seen=()
 check "${STRICT[@]}" -export-semantics:json -export-semantics-file:"$semantics" "${seen[@]}"
 
 changed=null
@@ -174,9 +175,9 @@ if [ -n "$out" ]; then
 	[ -n "$found" ] && block "$found"
 fi
 
-# --- pass 3: odin-lint, changed lines only, except for `needs` ---
+# --- pass 3: odin-lint, changed lines only, except for `needs` and the other side of a race ---
 [ -x "$lint" ] || note "odin-lint is not built, run its build.sh"
-out="$(timeout "${ODIN_CHECK_TIMEOUT:-20}" "$lint" "$semantics" -json 2>&1)"
+out="$(timeout "${ODIN_CHECK_TIMEOUT:-20}" "$lint" "$semantics" -json -edited:"$file" 2>&1)"
 rc=$?
 case "$rc" in
 0 | 1) ;;
@@ -184,7 +185,12 @@ case "$rc" in
 esac
 if [ "$rc" -eq 1 ]; then
 	# A need can be broken from a changed line in another procedure or file, so those are shown wherever they are.
-	found="$(show "($on_changed_lines) or (.msgs[0] | startswith(\"[needs]\"))")"
+	# A race has two sides, and the one reported names the other: "line 12", or "line 12 of worker.odin".
+	other_side='(.msgs[0] | startswith("[shared]")) and (.pos.file as $at | [.msgs[0]
+		| scan("line ([0-9]+)(?: of ([^ :),]+[.]odin))?")
+		| select((.[1] // ($at | sub(".*/"; ""))) == ($f | sub(".*/"; "")))
+		| .[0] | tonumber | . as $l | select($lines == null or ($lines | index($l) != null))] | length > 0)'
+	found="$(show "($on_changed_lines) or ($other_side) or (.msgs[0] | startswith(\"[needs]\"))")"
 	[ -n "$found" ] && block "$found"
 fi
 
