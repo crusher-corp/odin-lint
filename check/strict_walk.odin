@@ -320,7 +320,7 @@ walk_assign :: proc(w: ^Walker, n: ^ast.Assign_Stmt) {
 		if t.skip {
 			continue
 		}
-		still_good(w, t.at, n.lhs[i])
+		still_good(w, t.at, n.lhs[i], false)
 	}
 	// The right side is read in full before anything is stored.
 	taken := make([]Value, len(targets))
@@ -874,7 +874,7 @@ storage_of :: proc(w: ^Walker, e: ^ast.Expr) -> (places: []Spot, type: string, s
 		}
 		held := Value{roots = base, at = len(w.events)}
 		value_of(w, n.index)
-		still_good(w, held, n.expr)
+		still_good(w, held, n.expr, false)
 		t := shape(w, base_type)
 		switch {
 		case t == "string" || t == "untyped string" || t == "cstring":
@@ -1285,7 +1285,7 @@ slice_value :: proc(w: ^Walker, n: ^ast.Slice_Expr) -> Value {
 	held := Value{roots = base, at = len(w.events)}
 	value_of(w, n.low)
 	value_of(w, n.high)
-	still_good(w, held, n.expr)
+	still_good(w, held, n.expr, false)
 	t := shape(w, base_type)
 	if strings.has_prefix(t, "[^]") {
 		no(w, n, "[^]: nothing says how long it is")
@@ -1454,6 +1454,7 @@ literal_value :: proc(w: ^Walker, n: ^ast.Comp_Lit, want: string) -> Value {
 	if !is_slice || len(n.elems) == 0 {
 		return out
 	}
+	still_good(w, out, n) // one element can free what an earlier one points into
 	// The elements of a slice literal are on the stack.
 	id := node_var(w, n, true)
 	var := declare(w, id)

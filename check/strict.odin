@@ -782,8 +782,9 @@ change :: proc(w: ^Walker, p: Spot, node: ^ast.Node, why: string) -> bool {
 	return true
 }
 
-// Whether anything the value points into changed after it was made.
-still_good :: proc(w: ^Walker, v: Value, node: ^ast.Node) -> bool {
+// Whether anything the value points into changed after it was made. `deep`: what that leads to is used too, which is not
+// so for a place that is written or looked into: there the next read checks what it finds.
+still_good :: proc(w: ^Walker, v: Value, node: ^ast.Node, deep := true) -> bool {
 	for e in w.events[min(v.at, len(w.events)):] {
 		for r in v.roots {
 			if kills(e.place, r) {
@@ -792,7 +793,35 @@ still_good :: proc(w: ^Walker, v: Value, node: ^ast.Node) -> bool {
 			}
 		}
 	}
+	if !deep {
+		return true
+	}
+	// A list of borrows on the stack outlives what they point into.
+	for r in through_views(w, v.roots) {
+		if view, known := w.s.vars[r.var]; known && !view.owned && view.killed != "" {
+			no(w, node, "this leads to %s, which was %s", names_of(w, keys_of(view.roots)), view.killed)
+			return false
+		}
+	}
 	return true
+}
+
+// `roots` and, for a variable among them that only borrows, what that variable points into, and so on. All that can be
+// reached from a value with these roots is in one of them or owned by one of them.
+through_views :: proc(w: ^Walker, roots: []Spot) -> []Spot {
+	out: [dynamic]Spot
+	append(&out, ..roots)
+	seen: map[i32]bool
+	for i := 0; i < len(out); i += 1 {
+		var := out[i].var
+		view, known := w.s.vars[var]
+		if !known || view.owned || seen[var] {
+			continue
+		}
+		seen[var] = true
+		append(&out, ..keys_of(view.roots))
+	}
+	return out[:]
 }
 
 // Refuses the use of a place that was freed or moved out. `deep`: what it holds is used too.

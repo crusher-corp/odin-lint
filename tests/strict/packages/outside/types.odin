@@ -69,3 +69,7 @@ box :: proc() -> Box(^int) {
 count_box :: proc() -> Box(int) {
 	return {3}
 }
+
+first :: proc(list: []string) -> string {
+	return list[0]
+}

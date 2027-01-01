@@ -39,13 +39,10 @@ Foreign_Type :: struct {
 // `context`, or from a field or an element of such a value, which is an entity as well.
 collect_foreign :: proc(f: ^Foreign, sem: ^tf.Semantics, checks: []Check, collections: map[string]string) {
 	f.sources = explain("", collections)
-	for file in sem.files {
-		if at := strings.index(file, "/base/runtime/"); at >= 0 {
-			f.root = file[:at]
-			for name in ([]string{"base", "core", "vendor"}) {
-				f.sources.collections[name] = join_path(f.root, name)
-			}
-			break
+	f.root = toolchain_of(sem.files)
+	if f.root != "" {
+		for name in ([]string{"base", "core", "vendor"}) {
+			f.sources.collections[name] = join_path(f.root, name)
 		}
 	}
 	checked: map[int]bool
@@ -63,6 +60,21 @@ collect_foreign :: proc(f: ^Foreign, sem: ^tf.Semantics, checks: []Check, collec
 		}
 	}
 	names_in(f, "Context Type_Info", join_path(f.sources.collections["base"], "runtime"))
+}
+
+// The export lists only the files of what the program uses, which need not be the runtime. A folder that only happens to
+// be called `core` has no runtime beside it.
+@(private = "file")
+toolchain_of :: proc(files: []string) -> string {
+	for file in files {
+		for name in ([]string{"/base/", "/core/", "/vendor/"}) {
+			at := strings.index(file, name)
+			if at >= 0 && os.is_dir(join_path(file[:at], "base/runtime")) {
+				return file[:at]
+			}
+		}
+	}
+	return ""
 }
 
 @(private = "file")
@@ -122,7 +134,6 @@ foreign_kind :: proc(f: ^Foreign, name: string) -> (kind: Kind, packages: int) {
 	return kind, len(counted)
 }
 
-@(private = "file")
 is_below :: proc(dir, root: string) -> bool {
 	return root != "" && strings.has_prefix(dir, root) && strings.has_prefix(dir[len(root):], "/")
 }
