@@ -73,7 +73,12 @@ run_loop :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 	}
 	effects := effects_in(p.all, p.c, nodes)
 	effects.writes[{root = {loop.turn, ""}}] = true
-	loop.invariants = loop_clauses(p, stmt, loop.body)
+	loop.invariants = loop_clauses(p.all, p.c, stmt, loop.body)
+	for clause in loop.invariants {
+		if clause.problem != "" {
+			refuse_proof(p, stmt, "the invariant on line %d cannot be read: %s", clause.pos.line, clause.problem)
+		}
+	}
 	loop.measures = measures_of(p, &effects, &loop)
 	check_loop(p, &loop, "when the loop starts")
 	havoc(p, &effects, stmt)

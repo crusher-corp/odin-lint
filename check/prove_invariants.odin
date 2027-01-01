@@ -239,7 +239,7 @@ add_rules :: proc(w: ^Rule_Walk, type: ^PType, place, wrap: string) {
 			w.problem = fmt.aprintf("the invariant of `%s` on line %d cannot be read: %s", type.name, rules.lines[i], problem.?)
 			return
 		}
-		clause.c, clause.of = rules.c, type.name
+		clause.c, clause.of, clause.about = rules.c, type.name, w.root
 		append(w.out, clause)
 	}
 }

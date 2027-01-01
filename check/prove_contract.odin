@@ -35,16 +35,19 @@ Spec :: struct {
 	a, b:      ^Spec, // of a quantifier `a` is what it says
 	names:     []string,
 	low, high: ^ast.Expr,
+	ends:      [2]string, // the text of `low` and `high`
 	closed:    bool, // `..=`
 	text:      string,
 }
 
 Clause :: struct {
-	spec: ^Spec,
-	text: string,
-	pos:  tokenizer.Pos,
-	c:    ^Check, // whose names it uses, nil for those of the procedure
-	of:   string, // the struct whose invariant it is
+	spec:    ^Spec,
+	text:    string,
+	pos:     tokenizer.Pos,
+	c:       ^Check, // whose names it uses, nil for those of the procedure
+	of:      string, // the struct whose invariant it is
+	about:   string, // and the parameter or result it is about
+	problem: string, // why it cannot be read
 }
 
 // Reads the comments above a procedure.
@@ -96,7 +99,8 @@ clause_of :: proc(all: ^Prove, info: ^PProc, line: int, text: string) -> Clause 
 	all.used[{info.c, line}] = true
 	clause, problem := make_clause(info.c, line, text)
 	if problem != nil {
-		info.refused = fmt.aprintf("has a contract on line %d that cannot be read: %s", line, problem.?)
+		clause.problem = problem.?
+		info.refused = fmt.aprintf("has a contract on line %d that cannot be read: %s", line, clause.problem)
 	}
 	return clause
 }
@@ -129,7 +133,7 @@ comment_tokens :: proc(c: ^Check, line: int) -> []tokenizer.Token {
 @(private = "file")
 read_leading :: proc(all: ^Prove, info: ^PProc, expects: ^[dynamic]Clause) {
 	body, is_block := info.lit.body.derived.(^ast.Block_Stmt)
-	if !is_block || info.wraps {
+	if !is_block {
 		return
 	}
 	for stmt in body.stmts {
@@ -145,10 +149,12 @@ read_leading :: proc(all: ^Prove, info: ^PProc, expects: ^[dynamic]Clause) {
 		if !known || callee.pkg != "runtime" || callee.called != "assert" {
 			return
 		}
+		info.hashing = info.wraps
 		for line in ([]int{call.pos.line, call.pos.line - 1}) {
-			if strings.has_prefix(comment_at(all, info.c, line), WRAPS_MARK) {
-				return
-			}
+			info.hashing ||= strings.has_prefix(comment_at(all, info.c, line), WRAPS_MARK)
+		}
+		if info.hashing {
+			return
 		}
 		text := text_of(info.c, call.args[0])
 		spec := new_clone(Spec{kind = .Expr, expr = call.args[0], text = text})
@@ -158,10 +164,10 @@ read_leading :: proc(all: ^Prove, info: ^PProc, expects: ^[dynamic]Clause) {
 }
 
 // The invariants of a loop: directly above it, or first in its body, if no other loop follows them there.
-loop_clauses :: proc(p: ^Prover, stmt, body: ^ast.Stmt) -> []Clause {
+loop_clauses :: proc(all: ^Prove, c: ^Check, stmt, body: ^ast.Stmt) -> []Clause {
 	lines: [dynamic]int
 	for line := stmt.pos.line - 1; line > 0; line -= 1 {
-		if _, is_comment := p.all.comments[{p.c, line}]; !is_comment {
+		if _, is_comment := all.comments[{c, line}]; !is_comment {
 			break
 		}
 		append(&lines, line)
@@ -173,21 +179,21 @@ loop_clauses :: proc(p: ^Prover, stmt, body: ^ast.Stmt) -> []Clause {
 			resize(&lines, above)
 			break
 		}
-		if _, is_comment := p.all.comments[{p.c, line}]; !is_comment {
+		if _, is_comment := all.comments[{c, line}]; !is_comment {
 			break
 		}
 		append(&lines, line)
 	}
 	clauses: [dynamic]Clause
 	for line in lines {
-		word, colon, rest := strings.partition(comment_at(p.all, p.c, line), ":")
+		word, colon, rest := strings.partition(comment_at(all, c, line), ":")
 		if word != "invariant" || colon == "" {
 			continue
 		}
-		p.all.used[{p.c, line}] = true
-		clause, problem := make_clause(p.c, line, rest)
+		all.used[{c, line}] = true
+		clause, problem := make_clause(c, line, rest)
 		if problem != nil {
-			refuse_proof(p, stmt, "the invariant on line %d cannot be read: %s", line, problem.?)
+			clause.problem = problem.?
 		}
 		append(&clauses, clause)
 	}
@@ -262,6 +268,7 @@ read_quantifier :: proc(s: ^Spec) -> (problem: Maybe(string)) {
 	if at < 0 {
 		return "a range is written `0..<n` or `0..=n`"
 	}
+	s.ends = {range[:at], range[at + 3:]}
 	s.low = read_expr(range[:at]) or_return
 	s.high = read_expr(range[at + 3:]) or_return
 	s.a = read_spec(rest[colon + 1:]) or_return

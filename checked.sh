@@ -3,15 +3,23 @@
 # Runs `odin` on a copy of the package, and of every package it imports from outside the compiler, in which integer
 # arithmetic and casts panic when the result does not fit. Mark intended wrapping with `// wraps: reason`. The originals
 # are not touched; the copy goes to $CHECKED_OUT, or a folder in ~/.cache/odin-lint that the next run writes over.
+#
+# Contracts (`// requires:`, `// ensures:`, `// invariant:`) are checked in the copy too, as it runs.
+#
+# checked.sh fuzz DIR [ODIN FLAGS...]
+# Calls each procedure of the package that has a contract, or `// prove`, with made-up arguments that meet what it requires, and prints
+# the simplest ones that break something. One that needs files, the network, other programs or the like is not called:
+# FUZZ_ALLOW=files,... allows it. FUZZ_TRIES is the number of calls (5000).
 set -u
 here="$(dirname "$(realpath "$0")")"
 bin="${ODIN_LINT:-$here/build/odin-lint}"
 odin="${ODIN:-odin}"
-[ $# -gt 1 ] || { sed -n 2,5p "$0"; exit 2; }
+[ $# -gt 1 ] || { sed -n 2,13p "$0"; exit 2; }
 [ -x "$bin" ] || { echo "checked.sh: $bin is missing, run ./build.sh" >&2; exit 2; }
 command="$1"; main="$(realpath "$2")"; shift 2
 [ -d "$main" ] || { echo "checked.sh: $main is not a folder" >&2; exit 2; }
-flags=(); collections=(); args=(); has_out=0
+flags=(); collections=(); args=(); has_out=0; fuzz=()
+[ "$command" != fuzz ] || fuzz=("-fuzz:${FUZZ_ALLOW:-}")
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--) args=("$@"); break;;
@@ -31,7 +39,14 @@ if command -v flock >/dev/null; then exec 9>"$out/lock"; flock 9; fi
 find "$out" -name '*.odin' -print0 | while IFS= read -r -d '' old; do
 	printf '#+build ignore\npackage ignored\n' >"$old"
 done
-cp "$here/checked/arith.odin" "$out/odin_lint_checked/"
+cp "$here"/checked/*.odin "$out/odin_lint_checked/"
+if [ "$command" = fuzz ]; then
+	mkdir -p "$out/odin_lint_fuzz" "$out/odin_lint_fuzz_main" || exit 2
+	cp "$here"/fuzz/*.odin "$out/odin_lint_fuzz/"
+	printf 'package odin_lint_fuzz_main\n@(require) import target "checked:%s"\nimport "checked:odin_lint_fuzz"\nmain :: proc() {odin_lint_fuzz.run()}\n' \
+		"${main#/}" >"$out/odin_lint_fuzz_main/main.odin"
+fi
+: >"$out/contracts.txt"
 
 # Each package once, starting from the main one and following imports.
 declare -A seen=()
@@ -44,9 +59,27 @@ for ((i = 0; i < ${#queue[@]}; i++)); do
 	said="$("$odin" check "$dir" -no-entry-point -max-error-count:500 -export-semantics:json \
 		-export-semantics-file:"$sem" "${collections[@]}" $(printf '%s\n' "${flags[@]}" | grep '^-define:') 2>&1)" ||
 		{ echo "$said" >&2; exit 2; }
-	more="$("$bin" "$sem" -checked:"$out" "${collections[@]}")" || exit 2
+	more="$("$bin" "$sem" -checked:"$out" "${collections[@]}" "${fuzz[@]}")" || exit 2
+	fuzz=() # only the package itself
 	while IFS= read -r found; do [ -z "$found" ] || queue+=("$found"); done <<<"$more"
 done
 
+# A contract that the compiler refuses in the copy is left out. Without it there may be errors that were hidden before.
+if [ -s "$out/contracts.txt" ]; then
+	for _ in 1 2 3 4 5; do
+		said="$("$odin" check "$out$main" -no-entry-point -max-error-count:500 -collection:checked="$out" \
+			-collection:originals=/ $(printf '%s\n' "${flags[@]}" | grep '^-define:') 2>&1)" && break
+		"$bin" -uncheck:"$out" <<<"$said" || break
+	done
+fi
+
+if [ "$command" = fuzz ]; then
+	"$odin" build "$out/odin_lint_fuzz_main" -collection:checked="$out" -collection:originals=/ "${flags[@]}" \
+		${FUZZ_TRIES:+-define:FUZZ_TRIES=$FUZZ_TRIES} -out:"$out/fuzz" || exit 2
+	runs="$(mktemp -d "$out/runs.XXXXXX")"; trap 'rm -rf "$runs"' EXIT
+	# A made-up length must not take all memory.
+	(ulimit -v 8000000 -c 0; exec "$out/fuzz" "$runs" </dev/null)
+	exit
+fi
 [ $has_out = 1 ] || [ "$command" = check ] || flags+=("-out:$out/program")
 "$odin" "$command" "$out$main" -collection:checked="$out" -collection:originals=/ "${flags[@]}" "${args[@]}"

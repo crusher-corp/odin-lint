@@ -79,7 +79,9 @@ and what a proof does not cover.
 - **Better compile errors.** When the model calls something that does not exist, it is told what does, looked up in your
   own copy of Odin: ``there is no testing.errorf; use, from "core:testing": expectf``.
 - **Overflow checks for your tests.** Odin wraps integers in silence. `checked.sh` runs your tests so that they stop when
-  a number does not fit.
+  a number does not fit, or a contract is broken.
+- **Made-up tests.** `checked.sh fuzz` calls each procedure that has a contract with thousands of made-up arguments, and
+  prints the simplest ones that break it.
 - **Rules for the model.** `rules/odin.md` is a short page of advice on writing Odin, loaded when the model opens an Odin
   file.
 - **Strict mode (experimental).** Refuses any line it cannot show to be memory safe.
@@ -149,7 +151,8 @@ The three scripts do different jobs:
 
 ```sh
 ./lint.sh path/to/package                      # look for bugs
-./checked.sh test path/to/package              # run tests, stop on overflow
+./checked.sh test path/to/package              # run tests, stop on overflow or a broken contract
+./checked.sh fuzz path/to/package              # call what has a contract with made-up arguments
 LINT_ARGS=-prove ./lint.sh path/to/package     # prove what has a contract
 LINT_ARGS=-prove:all ./lint.sh path/to/package # try every procedure, and list how each went
 LINT_ARGS=-strict ./lint.sh path/to/package    # strict mode
@@ -207,7 +210,8 @@ For code without contracts, no report means that it found nothing, not that ther
 | Folder | Holds |
 |---|---|
 | `check/` | the checker and the prover, written in Odin |
-| `checked/` | the overflow checks that `checked.sh` adds |
+| `checked/` | the checks that `checked.sh` adds |
+| `fuzz/` | makes up arguments for `checked.sh fuzz` |
 | `integrations/claude-code/` | the Claude Code scripts |
 | `rules/` | advice for the model |
 | `tests/` | the tests; run the scripts in it, such as `tests/bugs.sh` |

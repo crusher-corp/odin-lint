@@ -228,6 +228,19 @@ rule_needs :: proc(c: ^Check) {
 	}
 }
 
+// What a procedure needs, sorted, and false if it is not one that this reads.
+needs_of :: proc(c: ^Check, lit: ^ast.Proc_Lit) -> (needs: []string, ok: bool) {
+	read_package(c.sem)
+	for body in the_package.order {
+		if body.c.file.fullpath == c.file.fullpath && body.lit.pos.offset == lit.pos.offset {
+			needs, _ = slice.map_keys(body.needs) // the arena grows
+			slice.sort(needs)
+			return needs, true
+		}
+	}
+	return
+}
+
 @(private = "file")
 check_needs :: proc(c: ^Check, body: ^Body, allowed: []string) {
 	told: map[string]bool

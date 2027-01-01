@@ -164,6 +164,47 @@ need no mark: a factor or term that takes up more than half the bits of its unsi
 Operations whose type the checker cannot tell are left alone, and the count is printed. Packages that came with the
 compiler are used as they are, and so is their arithmetic.
 
+## Contracts as the program runs
+
+`checked.sh` also turns the contracts of the prover (see [Proofs](#proofs)) into checks in the copy: `requires:` at the
+start of a procedure, `ensures:` at each way out, `invariant:` at each turn of a loop or wherever a struct is taken or
+given. So a promise that the prover could not decide is still tested, and no z3 is needed. A broken one stops the program:
+
+```sh
+./checked.sh test ~/game/net
+# /home/me/game/net/ring.odin(12) Ensures: forall i in 0..<len(xs): result >= xs[i]
+```
+
+- A `forall` or `exists` over a long range looks at part of it: the start, the end and some places between. So this can miss
+  a fault that the prover finds.
+- What cannot be checked is named, with the reason. The rest still runs.
+- `// makes:` and `old(...)` mean what they mean to the prover.
+
+## Made-up arguments
+
+`checked.sh fuzz` calls each procedure that has a contract or `// prove` 5000 times, with arguments that meet what it
+requires, and prints the simplest ones that break a contract, overflow, crash or do not return:
+
+```sh
+./checked.sh fuzz ~/game/net
+# /home/me/game/net/bank.odin(27) move fails:
+# 	move(from = &Account{owed = 0, limit = 0}, to = from, n = 1)
+# 	/home/me/game/net/bank.odin(26) Ensures: to.owed == old(to.owed) + n
+# fuzz: called 4 of 5 procedures, 1 failed
+```
+
+It has no annotations of its own. Numbers in the code and its contract are tried often, and two pointers or slices may be
+the same one. The same code gets the same calls each time.
+
+- A procedure that needs files, the network, other programs or the like, by the rules of `// needs:`, is not called.
+  `FUZZ_ALLOW=files,network` allows those.
+- Nor is one that takes a procedure, a `rawptr`, an `any` or a raw union. Each one that is not called is named.
+- `FUZZ_TRIES=50000` makes more calls. A procedure stops after 10 seconds, and says so.
+
+No finding is no proof. On the corpus of the prover it finds 93 of the 124 procedures with a planted fault, and nothing in
+the 142 right ones that it can call. What it misses are mostly procedures that take a procedure, and faults that need a
+global or a NaN.
+
 ## Proofs
 
 The prover turns a procedure into questions for the solver [z3](https://github.com/Z3Prover/z3): can this index be out of

@@ -51,6 +51,7 @@ PProc :: struct {
 	ensures:  []Clause,
 	makes:    []string, // parameters that need not keep the invariants of their structs yet
 	leading:  map[^ast.Call_Expr]bool, // the asserts it starts with
+	hashing:  bool, // one of those is no requirement, as numbers may wrap around in it
 	params:   []PParam,
 	variadic: int, // the parameter that takes any number of arguments, 0 when that one does not
 	results:  []PParam,
@@ -127,7 +128,16 @@ run_prove :: proc(sem: ^tf.Semantics, folder: string, everything: bool) -> []Fin
 	return findings[:]
 }
 
-@(private = "file")
+// The file as `load_prove` loaded it, or nil.
+check_of :: proc(all: ^Prove, exported: ^tf.Exported_File) -> ^Check {
+	for &c in all.checks {
+		if c.exported == exported {
+			return &c
+		}
+	}
+	return nil
+}
+
 load_prove :: proc(all: ^Prove, sem: ^tf.Semantics) {
 	checks: [dynamic]Check
 	for &exported in sem.exported {

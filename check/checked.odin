@@ -40,7 +40,7 @@ Checked :: struct {
 	unknown:     int, // arithmetic left alone because this does not know its type
 }
 
-write_checked :: proc(c: ^Check, out: string, collections: map[string]string, packages: ^map[string]bool) -> (done, unknown: int) {
+write_checked :: proc(c: ^Check, out: string, collections: map[string]string, packages: ^map[string]bool, all: ^Prove, fuzz: Maybe([]string)) -> (done, unknown, contracts: int) {
 	k := Checked {
 		c           = c,
 		out         = out,
@@ -58,10 +58,18 @@ write_checked :: proc(c: ^Check, out: string, collections: map[string]string, pa
 	}
 	name_end := c.file.pkg_decl.end.offset
 	append(&k.edits, Edit{name_end, name_end, fmt.aprintf("; import %s \"checked:%s\"", HELPERS, HELPERS), false})
+	if fuzz != nil {
+		append(&k.edits, Edit{name_end, name_end, fmt.aprintf("; import %s \"checked:%s\"", FUZZ, FUZZ), false})
+	}
+	w := write_contracts(&k, all) // first, as they go before what else is put at the same place
+	if allowed, wanted := fuzz.?; wanted {
+		write_offers(&w, allowed)
+	}
 	v := ast.Visitor{checked_visit, &k}
 	for decl in c.file.decls {
 		ast.walk(&v, decl)
 	}
+	move_conditions(&w)
 	packages^ = k.packages
 
 	path := strings.concatenate({out, c.file.fullpath})
@@ -71,7 +79,8 @@ write_checked :: proc(c: ^Check, out: string, collections: map[string]string, pa
 	if err := os.write_entire_file(path, transmute([]byte)apply_edits(c.file.src, k.edits[:])); err != nil {
 		fail("cannot write", path, err)
 	}
-	return k.done, k.unknown
+	add_to_list(out, strings.to_string(w.list))
+	return k.done, k.unknown, w.chunks - w.skipped - w.offers
 }
 
 // Edits at one offset keep the order they were made in: the outer expression comes first.

@@ -120,7 +120,7 @@ put_integer :: proc "contextless" (m: ^Message, v: $T) {
 ROOT :: #directory
 
 @(private)
-start :: proc "contextless" (loc: runtime.Source_Code_Location) -> (m: Message) {
+start :: proc "contextless" (loc: runtime.Source_Code_Location, what := "Overflow") -> (m: Message) {
 	here := ROOT
 	if here[len(here) - 1] == '/' {
 		here = here[:len(here) - 1]
@@ -133,7 +133,9 @@ start :: proc "contextless" (loc: runtime.Source_Code_Location) -> (m: Message) 
 	put(&m, path)
 	put(&m, "(")
 	put_integer(&m, loc.line)
-	put(&m, ") Overflow: ")
+	put(&m, ") ")
+	put(&m, what)
+	put(&m, ": ")
 	return
 }
 

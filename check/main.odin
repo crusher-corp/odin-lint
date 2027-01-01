@@ -5,6 +5,7 @@ odin-lint: checks for bugs the Odin compiler accepts.
 	odin-lint SEMANTICS_FILE -strict [-json]                          (see strict.odin)
 	odin-lint SEMANTICS_FILE -prove [-json]                           (see prove.odin, needs z3)
 	odin-lint SEMANTICS_FILE -checked:OUT [-collection:NAME=DIR ...]   (see checked.odin)
+	odin-lint SEMANTICS_FILE -checked:OUT -fuzz[:NEED,...]             (see checked_offers.odin)
 	odin-lint -explain [FILE] [-collection:NAME=DIR ...]              (see explain.odin)
 
 SEMANTICS_FILE is what `odin check -export-semantics:json -export-semantics-file:F` wrote. It says which
@@ -41,7 +42,8 @@ main :: proc() {
 	only: []string
 	strict: bool
 	prove, prove_everything: bool
-	checked_out: string
+	checked_out, uncheck_out: string
+	fuzz: Maybe([]string) // what the procedures that it calls may need
 	explaining: bool
 	collections: map[string]string
 	for arg in os.args[1:] {
@@ -65,6 +67,12 @@ main :: proc() {
 			}
 		case strings.has_prefix(arg, "-checked:"):
 			checked_out = arg[len("-checked:"):]
+		case arg == "-fuzz" || arg == "-fuzz:":
+			fuzz = []string{}
+		case strings.has_prefix(arg, "-fuzz:"):
+			fuzz = strings.split(arg[len("-fuzz:"):], ",")
+		case strings.has_prefix(arg, "-uncheck:"):
+			uncheck_out = arg[len("-uncheck:"):]
 		case strings.has_prefix(arg, "-collection:"):
 			name, _, dir := strings.partition(arg[len("-collection:"):], "=")
 			collections[name] = dir
@@ -74,7 +82,7 @@ main :: proc() {
 			path = arg
 		}
 	}
-	if explaining {
+	if explaining || uncheck_out != "" {
 		output: []u8
 		err: os.Error
 		if path == "" {
@@ -84,6 +92,10 @@ main :: proc() {
 		}
 		if err != nil {
 			fail("cannot read the compiler's output", err)
+		}
+		if uncheck_out != "" {
+			run_uncheck(string(output), uncheck_out)
+			return
 		}
 		x := explain(string(output), collections)
 		print_helps(&x)
@@ -104,20 +116,29 @@ main :: proc() {
 
 	if checked_out != "" {
 		packages: map[string]bool
-		done, unknown: int
+		done, unknown, contracts: int
+		all: Prove
+		load_prove(&all, &sem)
 		for &exported in sem.exported {
-			c, ok := load_file(&sem, &exported)
-			if !ok {
-				fail("cannot parse", sem.files[exported.file])
+			loaded: Check
+			c := check_of(&all, &exported)
+			if c == nil { // tests have no contracts
+				ok: bool
+				if loaded, ok = load_file(&sem, &exported); !ok {
+					fail("cannot parse", sem.files[exported.file])
+				}
+				c = &loaded
 			}
-			more_done, more_unknown := write_checked(&c, checked_out, collections, &packages)
+			more_done, more_unknown, more_contracts := write_checked(c, checked_out, collections, &packages, &all, fuzz)
 			done += more_done
 			unknown += more_unknown
+			contracts += more_contracts
 		}
 		for dir in packages {
 			fmt.println(dir)
 		}
-		fmt.eprintfln("checked: %d operations, %d left alone as their type is not known", done, unknown)
+		fmt.eprintf("checked: %d operations, %d left alone as their type is not known", done, unknown)
+		fmt.eprintln(contracts > 0 ? fmt.tprintf("; %d contracts", contracts) : "")
 		return
 	}
 
