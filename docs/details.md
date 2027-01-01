@@ -67,10 +67,11 @@ names and types from the compiler.
 - `values`: a value that is certainly wrong where it is used: read before it was set, an index past the end, the -1 of a
   search used as an index, a length out of a packet that nobody checked.
 - `ignored`: an error or ok flag that a statement drops, or an error dropped with `_` and no
-  comment saying why.
+  comment saying why. An `Allocator_Error` from a library procedure is left out, except from `core:mem/virtual`.
 - `nil`: a pointer followed before anything looked at it, when it came from a procedure with a
   `return nil`, or from `&m[key]` on a map that may not have the key. A procedure of `core:` or another package counts
   too, also when it only returns what another one there gave it: `thread.create` is nil when the system refuses a thread.
+  Not in `@(test)` procedures, where a nil pointer only fails the test.
 - `needs`: a procedure that touches more than the comment above it allows, see [Needs](#needs).
 - `must`: a file, socket, thread or anything else with an opener that is still open when nobody can close it any more,
   see [Must close](#must-close).
@@ -81,7 +82,8 @@ names and types from the compiler.
   compute, so a wrong formula passes.
 
 `leak` stays silent where it cannot be sure: most memory kept in fields or elements, a free under a
-condition, procedures that may run with another `context.allocator`, and `main`. An allocator set
+condition, procedures that may run with another `context.allocator`, memory lost right before `os.exit`, and `main`.
+An allocator set
 by another package is not seen, so code meant for an arena can be reported.
 It can also be wrong where two conditions always go together and it does not know that.
 

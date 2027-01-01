@@ -23,6 +23,7 @@ Proc :: struct {
 	name: string, // "" for a literal with no name
 	lit:  ^ast.Proc_Lit,
 	at:   int, // offset of the name, -1 when it has none
+	test: bool, // marked `@(test)`
 }
 
 // What a rule gets: one parsed file, or all of a package joined, and what the compiler knows about its names.
@@ -82,6 +83,7 @@ collect_procs :: proc(file: ^ast.File) -> []Proc {
 	Collector :: struct {
 		procs: [dynamic]Proc,
 		names: map[^ast.Proc_Lit]^ast.Ident,
+		tests: map[^ast.Proc_Lit]bool,
 	}
 	visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		if node == nil {
@@ -98,13 +100,14 @@ collect_procs :: proc(file: ^ast.File) -> []Proc {
 				if name, is_ident := n.names[i].derived.(^ast.Ident); is_ident {
 					collector.names[lit] = name
 				}
+				collector.tests[lit] = is_test(n)
 			}
 		case ^ast.Proc_Lit:
 			if n.body != nil {
 				name := collector.names[n]
 				append(
 					&collector.procs,
-					Proc{name == nil ? "" : name.name, n, name == nil ? -1 : name.pos.offset},
+					Proc{name == nil ? "" : name.name, n, name == nil ? -1 : name.pos.offset, collector.tests[n]},
 				)
 			}
 		}
@@ -286,7 +289,8 @@ element_type :: proc(type: string) -> string {
 }
 
 is_pointer :: proc(type: string) -> bool {
-	return strings.has_prefix(type, "^") || strings.has_prefix(type, "[^]") || type == "rawptr"
+	plain := strings.trim_prefix(type, "$") // the result of a generic procedure is written `$^E`
+	return strings.has_prefix(plain, "^") || strings.has_prefix(plain, "[^]") || plain == "rawptr"
 }
 
 Callee :: struct {

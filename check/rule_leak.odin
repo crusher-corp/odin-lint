@@ -16,7 +16,8 @@ Memory in fields and elements is followed in some forms only, each in its own fi
 - leak_forgotten.odin: a destroy procedure that forgets a field;
 - leak_next_turn.odin: a variable that gets new memory on every turn of a loop;
 - leak_through.odin: memory that a call returns, keeps or puts in a field.
-What a call that failed gave is no leak: leak_failed.odin.
+What a call that failed gave is no leak: leak_failed.odin. Nor is what is lost right before the program ends:
+leak_exits.odin.
 */
 package odin_lint
 
@@ -928,7 +929,7 @@ leak_made :: proc(
 	if !ok {
 		callee := callee_of(c, call) or_return
 		summary := is_method_call(call) ? nil : leak_summary(c, callee.entity)
-		if summary == nil || summary.makes == "" {
+		if summary == nil || summary.makes == "" || leak_is_lent(c, call, summary.lent) {
 			return
 		}
 		release = summary.makes
