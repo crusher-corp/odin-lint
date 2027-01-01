@@ -175,6 +175,26 @@ class Maker:
         high = low + 2 if callee == "shift_often" else r.randint(low + 1, 4)
         self.put(f"{callee}({r.choice(arrays)}[{low}:{high}], {self.expr('int', 1)})")
 
+    def leave(self):
+        """A way out of a block in the middle of a sum."""
+        r = self.rng
+        place = self.place("int")
+        if not place:
+            return
+        label = self.name("out")
+        ways = [f"below({self.expr('int', 1)}, {r.choice([0, 3, 100])}) or_break {label}" for _ in range(2)]
+        self.put(f"{label}: {{")
+        self.block(r.randint(0, 2))
+        self.depth += 1
+        self.put(r.choice([
+            f"{place} = {ways[0]}",
+            f"{place} = ({ways[0]}) %% 50 - ({ways[1]}) %% 50",
+            f"{place} = 7 if {self.expr('bool', 1)} && ({ways[0]}) > 2 else ({ways[1]})",
+        ]))
+        self.depth -= 1
+        self.block(r.randint(0, 2))
+        self.put("}")
+
     def index(self):
         return f"{self.rng.choice(self.known('u8'))} % 2"
 
@@ -302,7 +322,7 @@ class Maker:
         r = self.rng
         kind = r.random()
         if r.random() < 0.2:
-            r.choice([self.lend, self.lend, self.lend_part, self.lend_part, self.checked])()
+            r.choice([self.lend, self.lend, self.lend_part, self.lend_part, self.checked, self.leave, self.leave])()
         elif self.depth > 3 or kind < 0.35:
             self.declare() if r.random() < 0.6 else self.assign()
         elif kind < 0.62:
@@ -436,6 +456,10 @@ shift_often :: proc(xs: []int, by: int) {
 	for _ in 0 ..< 3 {
 		xs[0] = by
 	}
+}
+
+below :: proc(n, limit: int) -> (int, bool) {
+	return limit - 1 if n >= limit else n, n < limit
 }
 
 Few :: bit_set[0 ..< 8]

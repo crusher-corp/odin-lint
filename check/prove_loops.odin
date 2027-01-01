@@ -174,6 +174,11 @@ loop_of :: proc(p: ^Prover, stmt: ^ast.Stmt) -> (loop: Turning, nodes: []^ast.No
 	p.state.vars[loop.turn] = {term = "0", type = ptype_of(p.types, "untyped integer")}
 	#partial switch n in stmt.derived {
 	case ^ast.For_Stmt:
+		// There it leaves this loop, although it stands before its body.
+		if n.init != nil && leaves_loop(n.init) || n.cond != nil && leaves_loop(n.cond) {
+			refuse_proof(p, stmt, "the prover does not know `or_break` and `or_continue` in the head of a loop")
+			return
+		}
 		run_stmt(p, n.init)
 		loop.label, loop.cond, loop.post, loop.body = n.label, n.cond, n.post, n.body
 		for node in ([]^ast.Node{n.cond, n.post, n.body}) {
@@ -182,6 +187,10 @@ loop_of :: proc(p: ^Prover, stmt: ^ast.Stmt) -> (loop: Turning, nodes: []^ast.No
 			}
 		}
 	case ^ast.Range_Stmt:
+		if n.init != nil && leaves_loop(n.init) {
+			refuse_proof(p, stmt, "the prover does not know `or_break` and `or_continue` in the head of a loop")
+			return
+		}
 		run_stmt(p, n.init)
 		loop.label, loop.body, loop.vals, loop.backwards = n.label, n.body, n.vals, n.reverse
 		range_of(p, &loop, n)
@@ -197,6 +206,10 @@ range_of :: proc(p: ^Prover, loop: ^Turning, n: ^ast.Range_Stmt) {
 		#partial switch range.op.kind {
 		case .Range_Half, .Range_Full, .Ellipsis:
 			loop.kind = .Range
+			if calls_something(range.right) && changes_something(p, range.right) {
+				refuse_proof(p, n, "`%s` is called at every turn and changes something", short_text(p, range.right))
+				return
+			}
 			type := value_type(p, loop)
 			loop.low = convert(p, val_of(p, range.left, type), type, range.left)
 			loop.high = convert(p, val_of(p, range.right, type), type, range.right)
@@ -239,6 +252,12 @@ range_of :: proc(p: ^Prover, loop: ^Turning, n: ^ast.Range_Stmt) {
 	case:
 		refuse_proof(p, n, "the prover does not know loops over `%s`", type.name)
 	}
+}
+
+@(private = "file")
+changes_something :: proc(p: ^Prover, e: ^ast.Expr) -> bool {
+	effects := effects_in(p.all, p.c, {e})
+	return len(effects.writes) > 0 || effects.anything || effects.unknown != ""
 }
 
 // `for kind in Kind`

@@ -54,7 +54,7 @@ val_of :: proc(p: ^Prover, e: ^ast.Expr, want: ^PType = nil) -> Val {
 		}
 	case ^ast.Auto_Cast:
 		return want == nil ? refuse_proof(p, e, "`auto_cast` to a type the prover does not know") : cast_val(p, val_of(p, n.expr), want, e)
-	case ^ast.Call_Expr, ^ast.Or_Return_Expr:
+	case ^ast.Call_Expr, ^ast.Or_Return_Expr, ^ast.Or_Branch_Expr:
 		vals := eval_all(p, e, want)
 		if len(vals) > 0 { // several results only if the rest are optional
 			return vals[0]
@@ -721,6 +721,7 @@ eval_if :: proc(p: ^Prover, cond: string, e: ^ast.Expr, want: ^PType) -> Val {
 	}
 	if p.state.dead {
 		p.state = before
+		narrow(p, negated(cond))
 		return v
 	}
 	taken := p.state

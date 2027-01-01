@@ -113,6 +113,24 @@ calls_something :: proc(e: ^ast.Expr) -> bool {
 	return found
 }
 
+leaves_loop :: proc(node: ^ast.Node) -> bool {
+	found := false
+	visit := ast.Visitor {
+		visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+			if node == nil {
+				return nil
+			}
+			if _, leaves := node.derived.(^ast.Or_Branch_Expr); leaves {
+				(^bool)(v.data)^ = true
+			}
+			return v
+		},
+		data = &found,
+	}
+	ast.walk(&visit, node)
+	return found
+}
+
 @(private = "file")
 call_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, want: ^PType, count: int) -> []Val {
 	vals := vals_of_call(p, call, want, count)

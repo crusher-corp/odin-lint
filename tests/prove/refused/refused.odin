@@ -149,3 +149,40 @@ address_of_name :: proc(w: ^Whole) {
 	pp := &p
 	pp^.x = 1
 }
+
+few_turns :: proc(n: ^int) -> (int, bool) {
+	n^ = min(n^, 20) + 1
+	return n^, n^ < 5
+}
+
+// In its head it leaves this loop, in the last part of the head the one around it.
+// prove
+leaves_in_condition :: proc(n: ^int) -> int {
+	count := 0
+	for _ in 0 ..< 3 {
+		for (few_turns(n) or_break) > 0 {} // want
+		count = 1
+	}
+	return count
+}
+
+// prove
+leaves_in_start :: proc(n: ^int) -> int {
+	for _ in 0 ..< 3 {
+		for i := few_turns(n) or_break; i < 6; i += 1 {} // want
+	}
+	return 0
+}
+
+next_end :: proc(n: ^int) -> int {
+	n^ = min(n^, 20) + 1
+	return 0
+}
+
+// The end is worked out at every turn, the first one too, and not once more before.
+// prove
+end_changes :: proc() -> int {
+	n: int
+	for _ in 0 ..< next_end(&n) {} // want
+	return n
+}
