@@ -53,7 +53,7 @@ join_files :: proc(files: []^Check) -> ^Check {
 			joined.diverging[name] = true
 		}
 		for p in c.procs {
-			append(&procs, Proc{p.name, p.lit, p.at < 0 ? -1 : p.at + base})
+			append(&procs, Proc{p.name, p.lit, p.at < 0 ? -1 : p.at + base, p.test})
 		}
 		append(&joined.file.decls, ..c.file.decls[:])
 		append(&joined.file.imports, ..c.file.imports[:])

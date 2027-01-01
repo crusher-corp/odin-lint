@@ -37,6 +37,9 @@ nil_unchecked :: proc(f: ^Flow, e: Event) {
 	if e.result != 0 || e.rhs == nil || !is_pointer(type_of(f.c, e.node)) {
 		return
 	}
+	if (^Nil_Run)(f.user).test {
+		return
+	}
 	call, is_call := ast.unparen_expr(e.rhs).derived.(^ast.Call_Expr)
 	if !is_call {
 		return

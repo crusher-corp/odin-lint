@@ -19,6 +19,13 @@ Leak_Summary :: struct {
 	makes: string, // how the first result is freed, as in `delete(`. "" if it is not always memory for the caller
 	keeps: []bool, // for each parameter: it may be stored, freed or handed on
 	sets:  []Leak_Set,
+	lent:  Leak_Lent,
+}
+
+// The parameter `allocator := context.temp_allocator`: a caller that leaves it alone gets memory it does not free.
+Leak_Lent :: struct {
+	name:  string, // "" if there is none
+	index: int,
 }
 
 // A field of a parameter that gets new memory on every way out, whatever it held.
@@ -39,6 +46,7 @@ Leak_Run :: struct {
 	other:     bool, // some way out returns something else
 	exits:     int,
 	sets:      map[Place]string, // the blind ones so far, and how each is freed
+	lent:      Leak_Lent,
 }
 
 @(private = "file")
@@ -101,13 +109,11 @@ leak_run_of :: proc(c: ^Check, lit: ^ast.Proc_Lit) -> Leak_Run {
 			for name in field.names {
 				run.kept[len(names)] = variadic
 				append(&names, text_of(c, name))
-				if strings.has_suffix(type_of(c, name), "Allocator") {
-					run.allocator = names[len(names) - 1]
-				}
 			}
 		}
 	}
 	run.names = names[:]
+	run.allocator, run.lent = leak_allocator_param(c, lit)
 	if results := lit.type.results;
 	   results != nil && len(results.list) > 0 && len(results.list[0].names) > 0 {
 		run.result = place_of(c, results.list[0].names[0]) or_else Place{-1, ""}
@@ -115,10 +121,51 @@ leak_run_of :: proc(c: ^Check, lit: ^ast.Proc_Lit) -> Leak_Run {
 	return run
 }
 
+// The parameter that says where the result is allocated: the one that is `context.allocator` by default, or else the
+// last one.
+@(private = "file")
+leak_allocator_param :: proc(c: ^Check, lit: ^ast.Proc_Lit) -> (name: string, lent: Leak_Lent) {
+	if lit.type.params == nil {
+		return
+	}
+	index := 0
+	for field in lit.type.params.list {
+		for param in field.names {
+			if strings.has_suffix(type_of(c, param), "Allocator") {
+				name = text_of(c, param)
+				lent = {}
+				if field.default_value != nil {
+					if text_of(c, field.default_value) == "context.allocator" {
+						return
+					}
+					lent = {name, index}
+				}
+			}
+			index += 1
+		}
+	}
+	return
+}
+
+// Whether `call` leaves the parameter of `lent` at its default.
+leak_is_lent :: proc(c: ^Check, call: ^ast.Call_Expr, lent: Leak_Lent) -> bool {
+	if lent.name == "" {
+		return false
+	}
+	for arg, i in call.args {
+		field, is_named := arg.derived.(^ast.Field_Value)
+		if is_named ? text_of(c, field.field) == lent.name : i == lent.index {
+			return false
+		}
+	}
+	return true
+}
+
 @(private = "file")
 leak_settle :: proc(run: ^Leak_Run) -> ^Leak_Summary {
 	summary := new(Leak_Summary)
 	summary.keeps = run.kept
+	summary.lent = run.lent
 	if run.exits == 0 {
 		return summary
 	}
@@ -273,7 +320,7 @@ leak_param_named :: proc(c: ^Check, callee: i32, name: string) -> int {
 // New memory that nothing takes, as in `len(numbers(10))`.
 leak_dropped :: proc(f: ^Flow, s: ^Leak_Survey, expr: ^ast.Expr) {
 	call, release, ok := leak_made(f.c, s, expr)
-	if !ok {
+	if !ok || leak_before_exit(f.c, f.lit, call.pos.offset) {
 		return
 	}
 	name := text_of(f.c, call.expr)
