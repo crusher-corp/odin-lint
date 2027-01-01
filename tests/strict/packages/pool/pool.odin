@@ -44,5 +44,5 @@ Inner :: struct {
 }
 
 Outer :: struct {
-	inner: Inner, // want
+	inner: Inner,
 }

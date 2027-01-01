@@ -92,6 +92,13 @@ call_values :: proc(w: ^Walker, call: ^ast.Call_Expr, want: string) -> []Value {
 		return results_plain(w, callee.type)
 	}
 	if e.kind == .Builtin {
+		// What a builtin does is known by its name, and the checked code can give it another: `min :: intrinsics.mem_zero`.
+		for other in w.checks {
+			if other.exported.file == e.file {
+				no(w, call, "%s is another name for a builtin: call it by its own", callee.called)
+				return one(plain("int"))
+			}
+		}
 		return builtin_values(w, call, callee, want)
 	}
 	if e.kind != .Procedure {
@@ -150,6 +157,16 @@ results_bound :: proc(w: ^Walker, call: ^ast.Call_Expr, type: string, args: []Ar
 		if to, found := bound[name]; found {
 			v.type = to
 			v.static = kind(w, to) != .Plain
+		} else {
+			// "$[LANES]E" and "#simd[LANES]E"
+			lanes := strings.trim_prefix(name, "#simd")
+			if !strings.has_prefix(lanes, "[") || strings.has_prefix(lanes, "[]") {
+				continue
+			}
+			if to, found = bound[strings.trim_prefix(element_type(lanes), "$")]; found {
+				v.type = fmt.aprintf("%s%s", name[:len(name) - len(element_type(lanes))], to)
+				v.static = kind(w, v.type) != .Plain
+			}
 		}
 	}
 	return results
@@ -173,7 +190,9 @@ bind :: proc(w: ^Walker, bound: ^map[string]string, pattern, type: string) {
 		}
 		pattern = pattern[slash + 1:]
 	}
-	if strings.has_prefix(pattern, "matrix[") {
+	if strings.has_prefix(pattern, "#simd[") {
+		bind(w, bound, element_type(pattern[len("#simd"):]), element_type(strings.trim_prefix(shape(w, type), "#simd")))
+	} else if strings.has_prefix(pattern, "matrix[") {
 		bind(w, bound, element_type(pattern[len("matrix"):]), element_type(strings.trim_prefix(shape(w, type), "matrix")))
 	} else if strings.has_prefix(pattern, "[") {
 		bind(w, bound, element_type(pattern), element_type(shape(w, type)))
@@ -262,6 +281,65 @@ call_unknown :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> []Valu
 	return out
 }
 
+// `volatile_load(p)`, `atomic_add(p, x)` and the like read or write one value through a pointer, as `p^` does, and keep
+// nothing. So they are safe where `p^` is, as long as that value holds no reference: one stored here would get no owner.
+@(private = "file")
+through_memory :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> (out: []Value, ok: bool) {
+	if len(call.args) == 0 || is_type_expr(w.c, call.args[0]) {
+		return
+	}
+	for arg in call.args {
+		if _, is_pair := arg.derived.(^ast.Field_Value); is_pair {
+			return
+		}
+	}
+	to := value_of(w, call.args[0])
+	pointer := shape(w, to.type)
+	if !strings.has_prefix(pointer, "^") || kind(w, pointer[1:]) != .Plain {
+		return
+	}
+	for arg in call.args[1:] {
+		if kind(w, value_of(w, arg, pointer[1:]).type) != .Plain {
+			return
+		}
+	}
+	still_good(w, to, call.args[0])
+	for root in to.roots {
+		check_alive(w, root, call.args[0], false)
+	}
+	if strings.contains(callee.name, "compare_exchange") {
+		out = make([]Value, 2)
+		out[1] = plain("bool")
+	} else {
+		out = make([]Value, 1)
+	}
+	out[0] = plain(pointer[1:])
+	return out, true
+}
+
+// The procedures on vectors that touch memory take a pointer, or a vector of them. Every other one computes its result
+// from its arguments alone, so when those hold no reference the result holds none either.
+@(private = "file")
+lanes_value :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> (out: Value, ok: bool) {
+	name := strings.trim_prefix(callee.name, "simd_")
+	if name == "deinterleave" || len(call.args) == 0 { 	// it returns several
+		return
+	}
+	types: [dynamic]string
+	for arg in call.args {
+		type := written_type(w.c, arg) if is_type_expr(w.c, arg) else value_of(w, arg).type
+		if kind(w, type) != .Plain {
+			return
+		}
+		append(&types, type)
+	}
+	type := types[1] if name == "select" && len(types) > 1 else types[0]
+	if name == "extract" || strings.has_prefix(name, "reduce_") {
+		type = element_type(strings.trim_prefix(shape(w, type), "#simd"))
+	}
+	return plain(type), true
+}
+
 @(private = "file")
 builtin_values :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee, want: string) -> []Value {
 	one :: proc(v: Value) -> []Value {
@@ -297,6 +375,15 @@ builtin_values :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee, want: s
 			}
 		}
 		return one(plain(type if type != "" else "int"))
+	}
+	if strings.has_prefix(callee.name, "volatile_") || strings.has_prefix(callee.name, "atomic_") || strings.has_prefix(callee.name, "unaligned_") || strings.has_prefix(callee.name, "non_temporal_") {
+		if out, ok := through_memory(w, call, callee); ok {
+			return out
+		}
+	} else if callee.pkg == "simd" || strings.has_prefix(callee.name, "simd_") {
+		if out, ok := lanes_value(w, call, callee); ok {
+			return one(out)
+		}
 	}
 	no(w, call, "strict mode does not follow %s", callee.called)
 	return one(plain("int"))

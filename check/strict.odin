@@ -261,6 +261,7 @@ kind :: proc(w: ^Walker, type: string) -> Kind {
 TRUSTED_CORE := []string {
 	"core:math", "core:strings", "core:slice", "core:strconv", "core:fmt", "core:unicode", "core:hash", "core:log",
 	"core:time", "core:mem", "base:intrinsics", "base:builtin", "core:bits", "core:testing",
+	"core:simd",
 }
 
 // Whether the package at `path`, relative to the file of `c`, is one of those checked in this run.

@@ -41,18 +41,22 @@ kind_of :: proc(t: ^Strict_Types, type: string) -> Kind {
 	if kind, known := t.kinds[type]; known {
 		return kind
 	}
-	// Two packages can use the same names the other way round, so that X holds a Y and Y holds an X. Neither is known then.
-	name := strings.clone(type)
-	t.kinds[name] = .Unknown
-	kind := find_kind(t, type)
-	t.kinds[name] = kind
+	open: map[string]bool
+	kind := find_kind(t, type, &open)
+	t.kinds[strings.clone(type)] = kind
 	return kind
 }
 
+// The worst kind of all types of that name. `open` holds the names already being looked into: two packages can use the
+// same names the other way round, so that X holds a Y and Y an X. Coming back to a name adds nothing, as all it is made
+// of is looked at where it was opened. What is found on the way is not kept: it lacks the part that was left out.
 @(private = "file")
-find_kind :: proc(t: ^Strict_Types, type: string) -> Kind {
+find_kind :: proc(t: ^Strict_Types, type: string, open: ^map[string]bool) -> Kind {
 	has :: strings.has_prefix
 	s := strings.trim_space(type)
+	if kind, known := t.kinds[s]; known {
+		return kind
+	}
 	switch {
 	case s == "":
 		return .Unknown
@@ -65,11 +69,13 @@ find_kind :: proc(t: ^Strict_Types, type: string) -> Kind {
 	case has(s, "matrix[") || has(s, "bit_set[") || has(s, "enum") || has(s, "bit_field") || has(s, "proc") || has(s, "untyped"):
 		return .Plain
 	case has(s, "distinct "):
-		return kind_of(t, s[len("distinct "):])
+		return find_kind(t, s[len("distinct "):], open)
+	case has(s, "#simd["):
+		return inside(find_kind(t, element_type(s[len("#simd"):]), open)) // a vector, which can be of raw pointers
 	case has(s, "["):
-		return inside(kind_of(t, element_type(s)))
+		return inside(find_kind(t, element_type(s), open))
 	case has(s, "struct"), has(s, "union"):
-		return kind_of_parts(t, s)
+		return kind_of_parts(t, s, open)
 	case has(s, "$"):
 		return .Owner // a type parameter may turn out to be anything
 	}
@@ -79,11 +85,15 @@ find_kind :: proc(t: ^Strict_Types, type: string) -> Kind {
 		}
 	}
 	name := base_name(s)
+	if open[name] {
+		return .Plain
+	}
+	worst := Kind.Plain
 	if name in t.structs {
-		worst := Kind.Plain
+		open[name] = true
 		for fields in t.structs[name] {
 			for f in fields {
-				worst = worse(worst, inside(kind_of(t, f.type)))
+				worst = worse(worst, inside(find_kind(t, f.type, open)))
 			}
 		}
 		return worst
@@ -92,9 +102,9 @@ find_kind :: proc(t: ^Strict_Types, type: string) -> Kind {
 	if !found {
 		return .Unknown
 	}
-	worst := Kind.Plain
+	open[name] = true
 	for text in texts {
-		worst = worse(worst, kind_of(t, text))
+		worst = worse(worst, find_kind(t, text, open))
 	}
 	return worst
 }
@@ -114,7 +124,7 @@ worse :: proc(a, b: Kind) -> Kind {
 }
 
 @(private = "file")
-kind_of_parts :: proc(t: ^Strict_Types, s: string) -> Kind {
+kind_of_parts :: proc(t: ^Strict_Types, s: string, open: ^map[string]bool) -> Kind {
 	if strings.contains(s, " fields...}") || strings.contains(s, " variants...}") {
 		return .Unknown // the compiler shortened it
 	}
@@ -128,7 +138,7 @@ kind_of_parts :: proc(t: ^Strict_Types, s: string) -> Kind {
 			}
 			type = part[colon + 2:]
 		}
-		worst = worse(worst, inside(kind_of(t, type)))
+		worst = worse(worst, inside(find_kind(t, type, open)))
 	}
 	return worst
 }
@@ -207,7 +217,7 @@ written_type :: proc(c: ^Check, e: ^ast.Expr) -> string {
 		return fmt.aprintf("^%s", written_type(c, n.elem))
 	case ^ast.Array_Type:
 		length := "" if n.len == nil else text_of(c, n.len)
-		return fmt.aprintf("%s[%s]%s", n.tag != nil ? "#soa" : "", length, written_type(c, n.elem))
+		return fmt.aprintf("%s[%s]%s", n.tag != nil ? text_of(c, n.tag) : "", length, written_type(c, n.elem))
 	case ^ast.Dynamic_Array_Type:
 		return fmt.aprintf("%s[dynamic]%s", n.tag != nil ? "#soa" : "", written_type(c, n.elem))
 	case ^ast.Map_Type:

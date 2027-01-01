@@ -73,3 +73,12 @@ answer :: asm() -> (n: int) [
 asked :: proc() -> int {
 	return answer() // want
 }
+
+// In here a lane could be a raw pointer.
+doubled :: proc(x: $T/#simd[$N]$E) -> T {
+	return x + x // want
+}
+
+doubled_two :: proc() -> #simd[2]f32 {
+	return doubled(#simd[2]f32{1, 2})
+}
