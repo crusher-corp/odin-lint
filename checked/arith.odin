@@ -53,7 +53,7 @@ to :: #force_inline proc "contextless" ($D: typeid, v: $S, loc := #caller_locati
 		when intrinsics.type_is_unsigned(S) || size_of(S) <= size_of(D) {
 			return result
 		}
-		if S(result) != v || (result < 0) != (v < 0) {
+		if (S(result) != v || (result < 0) != (v < 0)) && reports(loc) {
 			m := start(loc)
 			put_integer(&m, v)
 			finish(&m, typeid_of(D))
@@ -61,7 +61,7 @@ to :: #force_inline proc "contextless" ($D: typeid, v: $S, loc := #caller_locati
 		return result
 	} else when intrinsics.type_is_float(S) {
 		// Written so that NaN fails. Adding 1 changes nothing where the limit was already rounded up.
-		if !(v < S(max(D)) + 1 && v > S(min(D)) - 1) {
+		if !(v < S(max(D)) + 1 && v > S(min(D)) - 1) && reports(loc) {
 			m := start(loc)
 			put(&m, "a float")
 			finish(&m, typeid_of(D))
@@ -73,7 +73,10 @@ to :: #force_inline proc "contextless" ($D: typeid, v: $S, loc := #caller_locati
 }
 
 @(private, cold)
-lost :: proc "contextless" (a: $T, op: string, b: T, type: typeid, loc: runtime.Source_Code_Location) -> ! {
+lost :: proc "contextless" (a: $T, op: string, b: T, type: typeid, loc: runtime.Source_Code_Location) {
+	if !reports(loc) {
+		return
+	}
 	m := start(loc)
 	put_integer(&m, a)
 	put(&m, " ")
@@ -140,12 +143,12 @@ start :: proc "contextless" (loc: runtime.Source_Code_Location, what := "Overflo
 }
 
 @(private)
-finish :: proc "contextless" (m: ^Message, type: typeid) -> ! {
+finish :: proc "contextless" (m: ^Message, type: typeid) {
 	put(m, " does not fit in ")
 	put(m, name_of(type))
 	put(m, "\n")
 	runtime.stderr_write(m.bytes[:m.used])
-	runtime.trap()
+	halt()
 }
 
 @(private)

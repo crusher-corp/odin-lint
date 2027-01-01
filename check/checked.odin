@@ -153,7 +153,7 @@ checked_visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 	case ^ast.Call_Expr:
 		if directive, ok := n.expr.derived.(^ast.Basic_Directive); ok {
 			if strings.has_prefix(directive.name, "load") || directive.name == "exists" {
-				checked_file_path(k, len(n.args) > 0 ? n.args[0] : nil)
+				checked_data_file(k, len(n.args) > 0 ? n.args[0] : nil)
 			}
 		} else if !quiet && len(n.args) == 1 && is_integer_name(named_type(k.c, n.expr)) && varies(k.c, n.args[0]) {
 			k.done += 1
@@ -280,20 +280,48 @@ checked_import :: proc(k: ^Checked, n: ^ast.Import_Decl) {
 
 // A path relative to the source file, which the copy has to reach from elsewhere.
 checked_file_path :: proc(k: ^Checked, expr: ^ast.Expr) {
+	if original, lit := relative_file(k, expr); lit != nil {
+		at := lit.pos.offset
+		append(&k.edits, Edit{at, at + len(lit.tok.text), fmt.aprintf("\"originals:%s\"", original[1:]), false})
+	}
+}
+
+// What `#load` and its like name. The path stays as it is written, as a test may read its own source and look for it: the
+// copy has a link to the file at the same place. A folder, or a source file, which the copy may have its own of, is
+// named in full instead.
+checked_data_file :: proc(k: ^Checked, expr: ^ast.Expr) {
+	original, lit := relative_file(k, expr)
+	if lit == nil {
+		return
+	}
+	if os.is_directory(original) || strings.has_suffix(original, ".odin") {
+		checked_file_path(k, expr)
+		return
+	}
+	link := strings.concatenate({k.out, original})
+	if err := os.make_directory_all(filepath.dir(link)); err != nil && err != .Exist {
+		fail("cannot make the folder of", link, err)
+	}
+	if err := os.symlink(original, link); err != nil && err != .Exist { // from an earlier run, or another line
+		fail("cannot link", link, err)
+	}
+}
+
+// The full path of a file that is named from the folder of the source, and the literal that names it, or nil.
+relative_file :: proc(k: ^Checked, expr: ^ast.Expr) -> (original: string, lit: ^ast.Basic_Lit) {
 	if expr == nil {
 		return
 	}
-	lit, ok := expr.derived.(^ast.Basic_Lit)
-	if !ok || lit.tok.kind != .String {
+	found, ok := expr.derived.(^ast.Basic_Lit)
+	if !ok || found.tok.kind != .String {
 		return
 	}
-	path := strings.trim(lit.tok.text, "\"`")
+	path := strings.trim(found.tok.text, "\"`")
 	if path == "" || path[0] == '/' || strings.contains_rune(path, ':') {
 		return
 	}
-	cleaned, _ := filepath.clean(strings.concatenate({filepath.dir(k.c.file.fullpath), "/", path}))
-	at := lit.pos.offset
-	append(&k.edits, Edit{at, at + len(lit.tok.text), fmt.aprintf("\"originals:%s\"", cleaned[1:]), false})
+	original, _ = filepath.clean(strings.concatenate({filepath.dir(k.c.file.fullpath), "/", path}))
+	return original, found
 }
 
 UNTYPED :: "untyped"

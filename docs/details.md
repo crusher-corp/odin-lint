@@ -214,6 +214,16 @@ larger, are how code takes bits, and pass.
 Say that wrapping is meant with `// wraps: reason`, on the line or in the comment above the procedure. Two kinds of hashing
 need no mark: a factor or term that takes up more than half the bits of its unsigned type, and products joined with `~`.
 
+The first place that fails stops the program. To see them all in one run, as in a game that should play on, set
+`CHECKED_GO_ON=1`: each place is reported once, a contract too, and the program goes on with the number it would have had.
+The exit status is then the program's own, so a run that ends well may still have reported something.
+
+```sh
+CHECKED_GO_ON=1 ./checked.sh run ~/game
+```
+
+What `#load` names is linked into the copy, at the same place beside the source.
+
 Operations whose type the checker cannot tell are left alone, and the count is printed. Packages that came with the
 compiler are used as they are, and so is their arithmetic.
 

@@ -6,6 +6,8 @@
 #
 # Contracts (`// requires:`, `// ensures:`, `// invariant:`) are checked in the copy too, as it runs.
 #
+# CHECKED_GO_ON=1 does not stop at what fails: it reports each place once and goes on. The exit status is then the program's own.
+#
 # checked.sh fuzz DIR [ODIN FLAGS...]
 # Calls each procedure of the package that has a contract, or `// prove`, with made-up arguments that meet what it requires, and prints
 # the simplest ones that break something. One that needs files, the network, other programs or the like is not called:
@@ -14,7 +16,7 @@ set -u
 here="$(dirname "$(realpath "$0")")"
 bin="${ODIN_LINT:-$here/build/odin-lint}"
 odin="${ODIN:-odin}"
-[ $# -gt 1 ] || { sed -n 2,13p "$0"; exit 2; }
+[ $# -gt 1 ] || { sed -n 2,15p "$0"; exit 2; }
 [ -x "$bin" ] || { echo "checked.sh: $bin is missing, run ./build.sh" >&2; exit 2; }
 [ -d "$2" ] || { echo "checked.sh: $2 is not a folder" >&2; exit 2; }
 # The full path of a folder, with the symbolic links in it: the compiler keeps them too, and takes `..` from there.
@@ -89,5 +91,6 @@ if [ "$command" = fuzz ]; then
 	(ulimit -v 8000000 -c 0; exec "$out/fuzz" "$runs" </dev/null)
 	exit
 fi
+[ "${CHECKED_GO_ON:-0}" = 0 ] || flags+=("-define:CHECKED_GO_ON=true")
 [ $has_out = 1 ] || [ "$command" = check ] || flags+=("-out:$out/program")
 "$odin" "$command" "$out$main" -collection:checked="$out" -collection:originals=/ "${flags[@]}" "${args[@]}"

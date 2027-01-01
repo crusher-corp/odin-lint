@@ -20,4 +20,15 @@ for name in $(sed -n 's/^\tcase "\(.*\)":$/\1/p' "$main" | grep -vx fits); do
 	said=$( { "$exe" "$name" 2>&1; } 2>/dev/null )
 	result "$name" "$file(${want%%:*}) Overflow: ${want##*says: }" "$said"
 done
+
+# With CHECKED_GO_ON each place is reported once, also a contract that fails at two ways out, and the program ends as its own.
+CHECKED_GO_ON=1 "$repo/checked.sh" build "$repo/tests/checked" -out:"$exe-go-on" -thread-count:4 >/dev/null || exit 2
+said=$("$exe-go-on" again 2>&1); status=$?
+line() { grep -n -- "$1" "$main" | cut -d: -f1; }
+twice=$(line 'small = u8(large) + ')
+result "go on" "$main($(line '0 ..< 3 {small')) Overflow: 255 + 250 does not fit in u8
+$main($(line '^// ensures: result < 200')) Ensures: result < 200
+$main($twice) Overflow: 70000 does not fit in u8
+$main($twice) Overflow: 70000 does not fit in u8
+$main($twice) Overflow: 112 + 224 does not fit in u8 ENDS 0" "$said ENDS $status"
 exit $bad

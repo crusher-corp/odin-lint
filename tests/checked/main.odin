@@ -3,10 +3,12 @@
 package checked_cases
 
 import "core:os"
+import "core:strings"
 import "near" // a symbolic link to far/near
 import "scale"
 
 NOTE :: #load("note.txt", string)
+SCALE :: #load("scale/scale.odin", string)
 TABLE: [4]int
 LAST :: len(TABLE) - 1 // a constant, and has to stay one
 
@@ -35,6 +37,19 @@ fits :: proc(n: int) {
 	v := [3]f32{1, 2, half} * 2 - 1
 	assert(wrapped < small && bytes[1] == 0xFF && sample == -1 && back == max(u32) && v[0] == 1 && LAST == 3)
 	assert(marked(200, small) != 0 && mixed != cell && scale.twice(3) == 6 && near.four_times(3) == 12 && len(NOTE) > 0)
+
+	// A program may read its own source, where the path is as it was written. A source that is loaded is the original.
+	source, err := os.read_entire_file(#directory + "/main.odin", context.allocator)
+	assert(err == nil && strings.contains(string(source), "NOTE :: #load(\"note.txt\""))
+	assert(!strings.contains(SCALE, "odin_lint_checked") && !#exists("missing.txt"))
+}
+
+// ensures: result < 200
+capped :: proc(n: u8) -> u8 {
+	if n == 201 {
+		return n
+	}
+	return n
 }
 
 main :: proc() {
@@ -61,6 +76,10 @@ main :: proc() {
 		small = u8(f32(n) * 300) // says: a float does not fit in u8
 	case "import":
 		small = scale.twice(small)
+	case "again":
+		for _ in 0 ..< 3 {small += 250} // says: 255 + 250 does not fit in u8
+		for i in 0 ..< 4 {small = capped(u8(200 + i % 2))}
+		small = u8(large) + u8(large) * 2
 	}
 	os.exit(int(small) + int(word) + int(large) + int(p.x) == 0 ? 3 : 0)
 }

@@ -43,13 +43,16 @@ leave :: proc "contextless" (holds: bool, kind, text: string, line: int, loc := 
 		return
 	}
 	at := loc
-	at.line = i32(line)
+	at.line, at.column = i32(line), 0 // one contract has a check at each way out
+	if !reports(at, text) {
+		return
+	}
 	m := start(at, kind)
 	put(&m, text)
 	m.used = min(m.used, len(m.bytes) - 1)
 	put(&m, "\n")
 	runtime.stderr_write(m.bytes[:m.used])
-	runtime.trap()
+	halt()
 }
 
 // `total` is what Odin makes of it, and gives the type when a or b is a constant.

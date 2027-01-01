@@ -155,6 +155,7 @@ The three scripts do different jobs:
 ```sh
 ./lint.sh path/to/package                      # look for bugs
 ./checked.sh test path/to/package              # run tests, stop on overflow or a broken contract
+CHECKED_GO_ON=1 ./checked.sh run path/to/it    # the same as it runs, but report each place once and go on
 ./checked.sh fuzz path/to/package              # call what has a contract with made-up arguments
 LINT_ARGS=-prove ./lint.sh path/to/package     # prove what has a contract
 LINT_ARGS=-prove:all ./lint.sh path/to/package # try every procedure, and list how each went
