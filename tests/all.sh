@@ -6,7 +6,7 @@ set -u
 cd "$(dirname "$(realpath "$0")")/.." || exit 2
 [ -x build/odin-lint ] || { echo "all.sh: build/odin-lint is missing, run ./build.sh" >&2; exit 2; }
 # The longest first.
-suites=(bugs fuzz prove explain hook shell_hook contracts checked rules strict rust explain_hook)
+suites=(bugs prove fuzz hook explain rules contracts rust checked shell_hook strict explain_hook)
 for file in tests/*.sh; do
 	name=$(basename "$file" .sh)
 	case " ${suites[*]} all tools " in *" $name "*) ;; *) echo "all.sh: $file is not in the list of suites" >&2; exit 2 ;; esac

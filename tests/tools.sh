@@ -13,12 +13,12 @@ get() {
 	[ -f "$file" ] || { curl -fsSL --retry 3 --max-time 300 -o "$file.part" "$1" && mv "$file.part" "$file"; }
 	echo "$2  $file" | sha256sum -c --quiet
 }
-odin=odin-linux-amd64-dev-2026-12.tar.gz
-z3=z3-5.5.0-x64-glibc-2.43
+odin="odin-linux-amd64-dev-2026-12.tar.gz"
+z3="z3-5.5.0-x64-glibc-2.43"
 get "https://github.com/odin-lang/Odin/releases/download/dev-2026-12/$odin" \
 	ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01
 get "https://github.com/Z3Prover/z3/releases/download/z3-5.5.0/$z3.zip" \
 	fad139a681b8cbf5bb3a26e910238235b4a7a6e4dff592e76dc15321f128740e
 tar -xzf "$odin" -C odin --strip-components=1
 unzip -qo "$z3.zip"
-cp -r "$z3/." z3/
+cp -R "$z3/." z3/
