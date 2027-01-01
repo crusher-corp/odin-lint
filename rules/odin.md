@@ -108,5 +108,6 @@ It checks the contracts as the tests run, too.
 After adding or changing a contract, run `checked.sh fuzz DIR` once. It calls each
 procedure that has one with thousands of made-up arguments, and prints the simplest that
 break it. Fix the code or state the missing condition.
+Where the code works with raw pointers, `mem.copy` or foreign calls, add `-sanitize:address`.
 
 `checked.sh` is in the odin-lint folder: `$(dirname "$(realpath ~/.claude/rules/odin.md)")/..`.
