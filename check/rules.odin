@@ -16,4 +16,5 @@ RULES := [?]Rule {
 	{"values", rule_values},
 	{"needs", rule_needs},
 	{"must", rule_must},
+	{"logic", rule_logic},
 }
