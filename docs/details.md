@@ -74,6 +74,11 @@ names and types from the compiler.
 - `needs`: a procedure that touches more than the comment above it allows, see [Needs](#needs).
 - `must`: a file, socket, thread or anything else with an opener that is still open when nobody can close it any more,
   see [Must close](#must-close).
+- `logic`: code that is legal but nearly never meant. The same thing on both sides of an operator, twice in a condition
+  or in both branches. A comparison that always comes out the same, a shift by the whole width. A loop that never ends or
+  never takes a second turn. A copied line in which one name was not changed, two arguments in each other's place, a
+  format with more or fewer verbs than arguments. It reads how the code is written and does not know what it should
+  compute, so a wrong formula passes.
 
 `leak` stays silent where it cannot be sure: most memory kept in fields or elements, a free under a
 condition, procedures that may run with another `context.allocator`, and `main`. An allocator set
@@ -197,6 +202,14 @@ first. To accept a line, put `// lint:ignore needs: reason` above it, as for `//
 On 2027-01-01 the rules above, without `values`, read about 330 real packages, Odin's own and private ones. Compared with
 the version before, they report about 100 more lines, most of them leaks. Those in Odin's own packages are in `net`,
 `encoding/base64`, `text/regex`, `odin/parser` and `thread`.
+
+On 2027-01-01 `logic` read about 600 packages, Odin's own in two versions and private ones, and reported 12 lines, all
+real bugs or worth changing. Its first version reported 570 lines, nearly all of them fine, and was narrowed on these same
+packages. So 12 out of 12 says little about code it has not seen. On 43 packages from public repositories that nobody had
+narrowed it on, it reported 17 lines: 13 were real or worth changing, 2 of them plain bugs, and 4 were wrong, all in the
+form for loops that end in their first round. That form now asks for more, and the 4 are gone. Most forms found nothing
+outside their own tests. It makes a check about 4% slower.
+
 A rule for narrowing casts was written and left out (2026-12-22): it found its planted cases, but
 289,000 lines of real code gave 150 findings, and two random samples, 25 and 12, held no bug.
 

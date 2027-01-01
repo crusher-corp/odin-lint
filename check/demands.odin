@@ -184,7 +184,7 @@ scan_node :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 @(private = "file")
 note_node :: proc(s: ^Scan, node: ^ast.Node) {
 	#partial switch n in node.derived {
-	case ^ast.Index_Expr, ^ast.Binary_Expr, ^ast.Assign_Stmt:
+	case ^ast.Index_Expr, ^ast.Binary_Expr, ^ast.Assign_Stmt, ^ast.Call_Expr:
 		append(&s.nodes, node)
 	case ^ast.Type_Assertion:
 		if !(rawptr(n) in s.checked) {

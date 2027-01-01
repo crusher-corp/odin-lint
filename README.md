@@ -73,7 +73,8 @@ and what a proof does not cover.
 
 - **Bugs the compiler lets through:** use after free, stale pointers, memory used after its arena was reset, leaks, ignored
   errors, nil pointers, data shared between threads without a lock, and files, sockets or threads that some path forgets
-  to close. The compiler's own strict flags are on too.
+  to close. Also slips in logic that show in how the code is written, such as a condition that is always true or a copied
+  line with one name not changed. The compiler's own strict flags are on too.
 - **Better compile errors.** When the model calls something that does not exist, it is told what does, looked up in your
   own copy of Odin: ``there is no testing.errorf; use, from "core:testing": expectf``.
 - **Rules for the model.** `rules/odin.md` is a short page of advice on writing Odin, loaded when the model opens an Odin

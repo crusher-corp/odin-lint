@@ -24,4 +24,5 @@ RULES := [?]Rule {
 	{"values", rule_values, .On_File},
 	{"needs", rule_needs, .On_All},
 	{"must", rule_must, .On_File},
+	{"logic", rule_logic, .On_File},
 }
