@@ -30,16 +30,15 @@ EXIT_FOUND :: 1
 EXIT_BROKEN :: 2
 
 main :: proc() {
-	// The program is one short pass, so everything lives in one arena until exit.
-	arena: virtual.Arena
-	if virtual.arena_init_growing(&arena) != nil {
+	if virtual.arena_init_growing(&the_program) != nil {
 		fail("out of memory")
 	}
-	context.allocator = virtual.arena_allocator(&arena)
+	context.allocator = limited(&the_program)
 
 	path: string
 	as_json: bool
 	only: []string
+	edited: string
 	strict: bool
 	prove, prove_everything: bool
 	checked_out, uncheck_out: string
@@ -65,6 +64,8 @@ main :: proc() {
 					fail("no such rule:", name)
 				}
 			}
+		case strings.has_prefix(arg, "-edited:"):
+			edited = arg[len("-edited:"):]
 		case strings.has_prefix(arg, "-checked:"):
 			checked_out = arg[len("-checked:"):]
 		case arg == "-fuzz" || arg == "-fuzz:":
@@ -149,22 +150,8 @@ main :: proc() {
 	if prove {
 		append(&findings, ..run_prove(&sem, fmt.aprintf("%s.prove", strings.trim_suffix(path, ".json")), prove_everything))
 	}
-	for &exported in sem.exported {
-		if strict || prove {
-			break
-		}
-		c, ok := load_file(&sem, &exported)
-		if !ok {
-			fail("cannot parse", sem.files[exported.file])
-		}
-		for rule in RULES {
-			if len(only) > 0 && !slice.contains(only, rule.name) {
-				continue
-			}
-			c.rule = rule.name
-			rule.run(&c)
-		}
-		append(&findings, ..c.findings[:])
+	if !strict && !prove {
+		run_rules(&sem, only, edited, &findings)
 	}
 
 	slice.sort_by(findings[:], proc(a, b: Finding) -> bool {
@@ -182,6 +169,52 @@ main :: proc() {
 	}
 	if len(findings) > 0 {
 		os.exit(EXIT_FOUND)
+	}
+}
+
+// Runs the rules named in `only`, or all when it is empty. With `edited`, the rules that look at one file at a
+// time look at that one only. In a big package that saves most of the time.
+run_rules :: proc(sem: ^tf.Semantics, only: []string, edited: string, findings: ^[dynamic]Finding) {
+	files: [dynamic]^Check
+	folders: map[string][dynamic]^Check
+	for &exported in sem.exported {
+		c, ok := load_file(sem, &exported)
+		if !ok {
+			fail("cannot parse", sem.files[exported.file])
+		}
+		kept := new_clone(c)
+		append(&files, kept)
+		folder := os.dir(kept.file.fullpath)
+		if folder not_in folders {
+			folders[folder] = {}
+		}
+		append(&folders[folder], kept)
+		if edited == "" || edited == kept.file.fullpath {
+			run_rules_on(kept, only, .On_File)
+		}
+		run_rules_on(kept, only, .On_All)
+	}
+	wanted := false
+	for rule in RULES {
+		wanted ||= rule.runs == .Joined && (len(only) == 0 || slice.contains(only, rule.name))
+	}
+	for _, own in folders {
+		if !wanted {
+			break
+		}
+		run_rules_on(join_files(own[:]), only, .Joined)
+	}
+	for c in files {
+		append(findings, ..c.findings[:])
+	}
+}
+
+run_rules_on :: proc(c: ^Check, only: []string, runs: Runs) {
+	for rule in RULES {
+		if rule.runs == runs && (len(only) == 0 || slice.contains(only, rule.name)) {
+			c.rule = rule.name
+			rule.run(c)
+		}
 	}
 }
 

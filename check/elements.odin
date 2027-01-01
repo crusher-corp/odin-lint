@@ -90,8 +90,10 @@ indexes_at_call :: proc(
 ) {
 	out = path
 	home := home_of(c, callee) or_return
-	params := param_places(home.c, home.lit)
-	for _ in 0 ..< strings.count(path, "[@") {
+	turns := strings.count(path, "[@")
+	// Asked for every effect of every call, and hardly any path has such an index.
+	params := turns == 0 ? nil : param_places(home.c, home.lit)
+	for _ in 0 ..< turns {
 		start := strings.index(out, "[@")
 		if start < 0 {
 			break // `path` has a "[@" for every turn, and a turn replaces one
