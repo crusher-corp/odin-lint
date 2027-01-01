@@ -95,7 +95,7 @@ solver [z3](https://github.com/Z3Prover/z3), which most package managers have; w
 **1. Build it.** Keep the folder afterwards, as the next step links to it.
 
 ```sh
-git clone https://github.com/plaught-armor/odin-lint.git
+git clone https://github.com/crusher-corp/odin-lint.git
 cd odin-lint
 ./build.sh
 ```
