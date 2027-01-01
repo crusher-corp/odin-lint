@@ -142,3 +142,17 @@ last_turn :: proc() -> int {
 	}
 	return n // want
 }
+
+// Two fields without a name.
+Spaced :: struct {
+	head: u64,
+	_:    [56]u8,
+	tail: u64,
+	_:    [56]u8,
+}
+
+// ensures: s.tail > s.head
+// wraps: the counters only grow
+spaced_push :: proc(s: ^Spaced) {
+	s.tail += 1
+} // want

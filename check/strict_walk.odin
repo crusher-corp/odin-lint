@@ -150,11 +150,14 @@ end_vars :: proc(w: ^Walker, first: int) {
 	}
 }
 
-declare :: proc(w: ^Walker, id: i32) {
-	w.s.vars[id] = {
+// Returns where the variable is kept. That holds until the next one is added.
+declare :: proc(w: ^Walker, id: i32) -> ^Var {
+	append(&w.scope, id)
+	_, var, _, _ := map_entry(&w.s.vars, id)
+	var^ = {
 		owned = true,
 	}
-	append(&w.scope, id)
+	return var
 }
 
 // An unnamed variable for a value that needs a place. It lives as long as the block.
@@ -513,8 +516,7 @@ walk_range :: proc(w: ^Walker, node: ^ast.Node, label: ^ast.Expr, vals: []^ast.E
 				r.elements = at_paths(r.elements, ".key")
 			}
 			w.names[r.borrow] = "what the loop goes over"
-			declare(w, r.borrow)
-			var := &w.s.vars[r.borrow]
+			var := declare(w, r.borrow)
 			var.owned = false
 			for p in container {
 				if p.var != GLOBAL {
@@ -580,7 +582,7 @@ bind :: proc(w: ^Walker, e: ^ast.Expr, v: Value, places: []Spot, type: string) {
 		return
 	}
 	id := entity_at(w.c, name.pos.offset)
-	declare(w, id)
+	var := declare(w, id)
 	if places == nil {
 		if kind(w, v.type) != .Plain {
 			store(w, {{id, ""}}, v.type, v, name)
@@ -595,7 +597,6 @@ bind :: proc(w: ^Walker, e: ^ast.Expr, v: Value, places: []Spot, type: string) {
 	if !by_ref && k == .Plain {
 		return
 	}
-	var := &w.s.vars[id]
 	var.owned = false
 	var.by_ref = true
 	for p in places {
@@ -713,8 +714,7 @@ walk_type_switch :: proc(w: ^Walker, n: ^ast.Type_Switch_Stmt) {
 		}
 		w.bound[k.name] = b
 		w.names[b.var] = k.name
-		declare(w, b.var)
-		var := &w.s.vars[b.var]
+		var := declare(w, b.var)
 		var.owned = false
 		var.by_ref = true
 		for p in places {
@@ -1373,9 +1373,8 @@ literal_value :: proc(w: ^Walker, n: ^ast.Comp_Lit, want: string) -> Value {
 	}
 	// The elements of a slice literal are on the stack.
 	id := node_var(w, n, true)
-	declare(w, id)
+	var := declare(w, id)
 	if len(parts) > 0 {
-		var := &w.s.vars[id]
 		var.owned = false
 		for r in out.roots {
 			var.roots[r] = true

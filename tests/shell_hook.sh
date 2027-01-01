@@ -20,8 +20,9 @@ project() {
 }
 
 # after CWD COMMAND [MS] [OUTPUT] is the hook's answer to a command that took MS milliseconds.
+# The default is long, so that a slow computer does not make the files look older than the command.
 after() {
-	jq -n --arg d "$1" --arg c "$2" --arg ms "${3-3000}" --arg o "${4-}" '{hook_event_name: "PostToolUse", cwd: $d, tool_name: "Bash",
+	jq -n --arg d "$1" --arg c "$2" --arg ms "${3-600000}" --arg o "${4-}" '{hook_event_name: "PostToolUse", cwd: $d, tool_name: "Bash",
 		tool_input: {command: $c}, tool_response: {stdout: $o, stderr: ""}} + if $ms == "" then {} else {duration_ms: ($ms | tonumber)} end' |
 		bash "$hook"
 }
@@ -56,7 +57,7 @@ expect "relative to a folder of the command" block "b.odin:4:" "$(after / "cd $w
 expect "another repository only" silent "" "$(after / 'sed -i s/a/b/ b.odin')"
 expect "compiler errors in the output already" silent "" "$(after "$work/one" 'odin check .' 3000 'b.odin(4:9) Error: x')"
 expect "no duration" silent "" "$(after "$work/one" 'x' '')"
-touch -d "1 minute ago" one/a.odin one/b.odin
+touch -d "1 hour ago" one/a.odin one/b.odin
 expect "broken before the command" silent "" "$(after "$work/one" 'ls')"
 
 project "two words"

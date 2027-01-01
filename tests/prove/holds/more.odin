@@ -199,3 +199,18 @@ constant_table :: proc() -> int {
 	}
 	return best
 }
+
+// Two fields without a name, as between counters that must not share a cache line.
+Spaced :: struct {
+	head: u64,
+	_:    [56]u8,
+	tail: u64,
+	_:    [56]u8,
+}
+
+// requires: s.tail - s.head < 8
+// ensures: s.tail - s.head <= 8 && s.head == old(s.head)
+// wraps: the counters only grow, and their difference stays right
+spaced_push :: proc(s: ^Spaced) {
+	s.tail += 1
+}

@@ -217,7 +217,7 @@ plain_arguments :: proc(w: ^Walker, call: ^ast.Call_Expr) -> (args: []Argument, 
 // A call through a value. What can be stored in one does nothing that matters: see check_proc_value.
 @(private = "file")
 call_unknown :: proc(w: ^Walker, call: ^ast.Call_Expr, callee: Callee) -> []Value {
-	plain_arguments(w, call)
+	_, _ = plain_arguments(w, call) // for what it reports about them
 	values_of(w, call.expr)
 	out := results_plain(w, callee.type)
 	for v in out {
@@ -333,7 +333,7 @@ call_strict :: proc(w: ^Walker, call: ^ast.Call_Expr, p: ^Strict_Proc, type, wan
 		}
 		if p.params[i].variadic && len(rest) > 0 {
 			id := node_var(w, a.node, true)
-			declare(w, id)
+			var := declare(w, id)
 			a.value = {
 				type = p.params[i].type,
 				at   = len(w.events),
@@ -341,7 +341,6 @@ call_strict :: proc(w: ^Walker, call: ^ast.Call_Expr, p: ^Strict_Proc, type, wan
 			roots := make([]Spot, 1)
 			roots[0] = {id, ""}
 			a.value.roots = roots
-			var := &w.s.vars[id]
 			var.owned = false
 			for v in rest {
 				for r in v.roots {

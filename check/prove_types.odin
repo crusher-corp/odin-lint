@@ -246,8 +246,11 @@ struct_type :: proc(t: ^PTypes, type: ^PType, s: string) {
 		if colon < 0 {
 			return
 		}
-		name := strings.trim_space(part[:colon])
-		append(&fields, PField{strings.clone(name), ptype_of(t, part[colon + 2:])})
+		name := strings.clone(strings.trim_space(part[:colon]))
+		if name == "_" {
+			name = fmt.aprintf("_ %d", len(fields)) // there can be many, and the solver wants a name for each
+		}
+		append(&fields, PField{name, ptype_of(t, part[colon + 2:])})
 	}
 	if len(fields) == 0 {
 		return

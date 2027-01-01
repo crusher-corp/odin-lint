@@ -190,6 +190,9 @@ walk_rules :: proc(w: ^Rule_Walk, type: ^PType, place, wrap: string) {
 		append(&w.outer, type)
 		add_rules(w, type, place, wrap)
 		for field in type.fields {
+			if strings.has_prefix(field.name, "_ ") {
+				continue // padding: nothing can name it
+			}
 			walk_rules(w, field.type, fmt.aprintf("%s.%s", place, field.name), wrap)
 		}
 		pop(&w.outer)
