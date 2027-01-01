@@ -24,7 +24,8 @@ names and types from the compiler.
 
 - `freed`: memory used, freed again or returned after `free` or `delete`.
 - `stale`: a pointer or slice used after an `append`, an insert or a delete may have moved
-  what it points to, or memory of an arena used after the arena was reset or destroyed.
+  what it points to, or memory of an arena used after the arena was reset or destroyed. Also a loop that changes the
+  list it walks, see [Loops that change their list](#loops-that-change-their-list).
 - `shared`: data that a thread and other code both touch without a lock, an atomic or a join
   between them.
 - `leak`: memory from the default allocator that some way out of the procedure neither frees nor
@@ -41,7 +42,22 @@ names and types from the compiler.
 condition, procedures that may run with another `context.allocator`, and `main`. An allocator set
 by another package is not seen, so code meant for an arena can be reported.
 `freed` and `stale` do not look inside called procedures, so they miss a pointer that a call
-made stale. Every rule but `needs` and `must` sees one file at a time.
+made stale. One case is covered: a call such as `hit(&world, &world.items[i])`, which hands over a list and a pointer
+into it. If `hit` is in the same file, changes the list and then uses the pointer, the call is reported.
+Every rule but `needs` and `must` sees one file at a time.
+
+### Loops that change their list
+
+Odin reads the length of a list again on every turn, in `for x in list` and in `for i in 0 ..< len(list)`. `stale` reports:
+
+- an `append` or insert on every turn, with no way out of the loop: it never ends;
+- a removal at the loop's own index, or of the first element, after which the loop goes on: the next element moves into
+  the gap and is skipped. Walk the list with `#reverse` instead;
+- a change to the list while the loop walks a slice of it, `for x in list[:]`: the loop goes on in the old memory.
+
+It stays silent where the code may be right: growth on some turns only, which is a work list, a list that is filled again
+after the removal, and a `break` or `return` anywhere behind the removal. So it misses a loop whose `break` has nothing to
+do with the removal. Loops written `for i := 0; i < len(list); i += 1` are not checked.
 
 ### Arenas
 

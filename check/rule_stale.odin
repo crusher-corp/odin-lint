@@ -8,8 +8,11 @@ stale: a pointer or slice used after its memory moved or was reused.
 - Memory of an arena or of `context.temp_allocator` used, returned or left in something that lives longer, after it was
   released all at once. See stale_region.odin.
 
-Not seen: changes made by a called procedure, the same container under a second name, `x = v` through a stale
-`for &x` variable, and pointers kept inside structs or arrays, apart from memory of an arena.
+- A loop that changes the list it walks. See stale_loop.odin.
+- A list and a pointer into it given to one call. See stale_handed.odin.
+
+Not seen: other changes made by a called procedure, the same container under a second name, and pointers kept inside
+structs or arrays, apart from memory of an arena.
 */
 package odin_lint
 
@@ -18,6 +21,10 @@ import "core:strings"
 
 // Where two paths disagree the higher kind wins.
 Stale_Kind :: enum int {
+	Walked, // the loop over `other` at `at` is running. This kind and the next three are kept under the loop's own place
+	Grown, // `other` got longer at `at`, in this turn of the loop
+	Shrunk, // `other` lost an element at `at`, in this turn of the loop
+	Unsure, // `other` changed in a way that leaves open when the loop ends
 	Reserved, // the container has spare capacity. Kept under the container's place with "#" added
 	Allocator, // an allocator of the region `other`
 	Mark, // what `arena_temp_begin` gave for the region `other`, at `at`
@@ -29,20 +36,34 @@ Stale_Kind :: enum int {
 	Released, // memory of the region `other`, released at `at`
 }
 
+// `from` of a Moved fact that was an Element: writing to the variable writes to the old memory.
+@(private = "file")
+WAS_ELEMENT :: -1
+
 rule_stale :: proc(c: ^Check) {
+	noted: [dynamic]Handed
 	for p in c.procs {
-		if is_inactive(c, p.lit) {
-			continue
+		if !is_inactive(c, p.lit) {
+			run_stale(c, p.lit, nil, &noted)
 		}
-		f := Flow {
-			c         = c,
-			on_event  = stale_event,
-			lit       = p.lit,
-			own_calls = true,
-		}
-		exec(&f, p.lit.body)
-		emit(&f, {kind = .Exit, at = p.lit.body.end.offset - 1})
 	}
+	report_handed(c, &noted)
+}
+
+// Runs one procedure that starts with the facts `start`.
+run_stale :: proc(c: ^Check, lit: ^ast.Proc_Lit, start: map[Place]Fact, noted: ^[dynamic]Handed) {
+	f := Flow {
+		c         = c,
+		on_event  = stale_event,
+		lit       = lit,
+		own_calls = true,
+		user      = noted,
+	}
+	for place, fact in start {
+		f.state.facts[place] = fact
+	}
+	exec(&f, lit.body)
+	emit(&f, {kind = .Exit, at = lit.body.end.offset - 1})
 }
 
 @(private = "file")
@@ -57,12 +78,18 @@ stale_event :: proc(f: ^Flow, e: Event) {
 	case .Call:
 		stale_call(f, e.call)
 		if !is_memory_call(f.c, e.call) {
+			note_handed(f, e.call)
+			loop_list_passed(f, e.call)
 			forget_reachable(f, e.call)
 		}
 	case .Return:
 		region_return(f, e.results)
 	case .Exit:
 		region_exit(f)
+	case .Loop:
+		loop_starts(f, e.loop)
+	case .Again:
+		loop_goes_on(f, e.loop)
 	}
 }
 
@@ -151,6 +178,9 @@ stale_write :: proc(f: ^Flow, e: Event) {
 			}
 		}
 		return
+	}
+	if e.had_old && e.old_fact.kind == int(Stale_Kind.Moved) && e.old_fact.from == WAS_ELEMENT {
+		stale_report(f, e.node, e.old_fact)
 	}
 	drop_borrows_of(f, container_of(e.place))
 	if e.ranged {
@@ -364,6 +394,7 @@ stale_call :: proc(f: ^Flow, call: ^ast.Call_Expr) {
 	if !found {
 		return
 	}
+	loop_list_changed(f, call, callee.called, place)
 	switch callee.called {
 	case "append", "append_elems", "append_string", "assign_at", "inject_at":
 		for arg in call.args[1:] {
@@ -421,12 +452,12 @@ move :: proc(f: ^Flow, call: ^ast.Call_Expr, container: Place, last_only: bool) 
 	for _, &fact in f.state.facts {
 		hit := fact.kind == int(Stale_Kind.Borrow_Last) || (!last_only && is_borrow(fact))
 		if hit && fact.other == container {
-			fact = {kind = int(Stale_Kind.Moved), at = call.pos.offset, other = container}
+			from := fact.kind == int(Stale_Kind.Element) ? WAS_ELEMENT : 0
+			fact = {kind = int(Stale_Kind.Moved), at = call.pos.offset, other = container, from = from}
 		}
 	}
 }
 
-@(private = "file")
 reserved_key :: proc(place: Place) -> Place {
 	return {place.entity, strings.concatenate({strings.trim_suffix(place.path, "^"), "#"})}
 }

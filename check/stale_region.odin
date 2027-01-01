@@ -498,7 +498,6 @@ ends_here :: proc(c: ^Check, region: Place) -> bool {
 	return e.kind == .Variable && is_local && region.path == "" && !is_pointer(entity_type(c, region.entity))
 }
 
-@(private = "file")
 pos_at :: proc(c: ^Check, offset: int) -> tokenizer.Pos {
 	start := 1 + strings.last_index_byte(c.file.src[:offset], '\n')
 	return {file = c.file.fullpath, offset = offset, line = line_of(c, offset), column = 1 + offset - start}

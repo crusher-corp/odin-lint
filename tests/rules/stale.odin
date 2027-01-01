@@ -36,14 +36,14 @@ slice_after_append :: proc() {
 
 loop_reference :: proc(w: ^World) {
 	for &x in w.items {
-		append(&w.items, Item{})
+		append(&w.items, Item{}) // want
 		x.hp = 1 // want
 	}
 }
 
 loop_removed :: proc(w: ^World) {
 	for &x, i in w.items {
-		unordered_remove(&w.items, i)
+		unordered_remove(&w.items, i) // want
 		x.hp += 1 // want
 	}
 }
@@ -145,7 +145,257 @@ temp_guarded :: proc(name: string) -> string {
 	return s // want
 }
 
+loop_written :: proc(xs: ^[dynamic]int) {
+	for &x in xs {
+		if x == 0 {
+			append(xs, 1)
+			x = 2 // want
+		}
+	}
+}
+
+loop_grows :: proc(xs: ^[dynamic]int) {
+	for x in xs {
+		append(xs, x) // want
+	}
+}
+
+loop_grows_by_index :: proc() {
+	xs: [dynamic]int
+	for i in 0 ..< len(xs) {
+		if i > 3 {
+			fmt.println(i)
+		}
+		append(&xs, i) // want
+	}
+}
+
+loop_drops_first :: proc(xs: ^[dynamic]int) {
+	for x in xs {
+		if x > 0 {
+			pop_front(xs) // want
+		}
+	}
+	for _ in 0 ..< len(xs) {
+		ordered_remove(xs, 0) // want
+	}
+}
+
+loop_over_slice :: proc(xs: ^[dynamic]int) {
+	for x in xs[:] {
+		if x > 0 {
+			append(xs, x) // want
+		}
+	}
+}
+
+loop_skips :: proc(w: ^World) {
+	for item, i in w.items {
+		if item.hp <= 0 {
+			ordered_remove(&w.items, i) // want
+		}
+	}
+}
+
+loop_skips_by_index :: proc(w: ^World) {
+	for i in 0 ..< len(w.items) {
+		if w.items[i].hp > 0 {
+			continue
+		}
+		unordered_remove(&w.items, i) // want
+		show("gone")
+	}
+}
+
+spawn_then_write :: proc(w: ^World, item: ^Item) {
+	append(&w.items, Item{})
+	item.hp = 1
+}
+
+handed_element :: proc(w: ^World) {
+	spawn_then_write(w, &w.items[0]) // want
+}
+
+handed_variable :: proc() {
+	w: World
+	first := &w.items[0]
+	spawn_then_write(&w, first) // want
+}
+
+handed_in_loop :: proc(w: ^World) {
+	for &item in w.items {
+		spawn_then_write(w, &item) // want
+	}
+}
+
+add_all :: proc(to: ^[dynamic]int, from: []int) {
+	for x in from {
+		append(to, x)
+	}
+}
+
+handed_slice :: proc(xs: ^[dynamic]int) {
+	add_all(xs, xs[:]) // want
+}
+
+pass_on :: proc(w: ^World, item: ^Item) {
+	spawn_then_write(w, item) // want
+}
+
+handed_twice :: proc(w: ^World) {
+	pass_on(w, &w.items[0])
+}
+
+all_items: [dynamic]Item
+
+grow_all :: proc(item: ^Item) {
+	append(&all_items, Item{})
+	item.hp = 1
+}
+
+handed_global :: proc() {
+	grow_all(&all_items[0]) // want
+}
+
 // --- nothing below is wrong ---
+
+ok_loop_left :: proc(w: ^World) -> bool {
+	for item, i in w.items {
+		if item.hp == 0 {
+			unordered_remove(&w.items, i)
+			break
+		}
+		if item.hp == 1 {
+			ordered_remove(&w.items, i)
+			return true
+		}
+	}
+	return false
+}
+
+ok_loop_reverse :: proc(w: ^World) {
+	#reverse for item, i in w.items {
+		if item.hp == 0 {
+			unordered_remove(&w.items, i)
+		}
+	}
+	#reverse for item in w.items {
+		append(&w.items, item)
+	}
+}
+
+ok_work_list :: proc(todo: ^[dynamic]int) {
+	for x in todo {
+		if x > 0 {
+			append(todo, x - 1)
+		}
+		for y in 0 ..< x {
+			append(todo, y)
+		}
+	}
+}
+
+ok_loop_with_end :: proc(todo: ^[dynamic]int) {
+	for x in todo {
+		append(todo, x + 1)
+		if len(todo) > 100 {
+			break
+		}
+	}
+}
+
+ok_loop_other_list :: proc(from, to: ^[dynamic]int) {
+	for x in from {
+		append(to, x)
+	}
+	for x in from[:] {
+		append(to, x)
+	}
+	n := len(from)
+	for i in 0 ..< n {
+		append(from, i)
+	}
+}
+
+ok_loops_nested :: proc(rounds: int, xs: ^[dynamic]int) {
+	for _ in 0 ..< rounds {
+		for x in xs {
+			use(nil)
+			_ = x
+		}
+		append(xs, 1)
+		unordered_remove(xs, 0)
+	}
+}
+
+ok_loop_removes_ahead :: proc(xs: ^[dynamic]int) {
+	for x, i in xs {
+		for j in i + 1 ..< len(xs) {
+			if xs[j] == x {
+				ordered_remove(xs, j)
+				break
+			}
+		}
+	}
+}
+
+ok_loop_adds_maybe_nothing :: proc(xs: ^[dynamic]int, more: []int) {
+	for _ in xs {
+		append(xs, ..more)
+	}
+}
+
+ok_loop_trimmed :: proc(w: ^World) {
+	for item in w.items {
+		append(&w.items, item)
+		trim(w)
+	}
+	for item in all_items {
+		append(&all_items, item)
+		trim_all()
+	}
+}
+
+trim :: proc(w: ^World) {
+	resize(&w.items, 1)
+}
+
+trim_all :: proc() {
+	resize(&all_items, 1)
+}
+
+ok_loop_emptied :: proc(xs: ^[dynamic]int) {
+	for x in xs {
+		append(xs, x)
+		clear(xs)
+	}
+}
+
+write_then_spawn :: proc(w: ^World, item: ^Item) {
+	item.hp = 1
+	append(&w.items, Item{})
+}
+
+read_both :: proc(w: ^World, item: ^Item) -> bool {
+	return len(w.items) > 0 && item.hp > 0
+}
+
+ok_handed :: proc(w, other: ^World) {
+	write_then_spawn(w, &w.items[0])
+	if read_both(w, &w.items[0]) {
+		spawn_then_write(other, &w.items[0])
+	}
+	item := w.items[0]
+	spawn_then_write(w, &item)
+}
+
+ok_loop_element_written :: proc(xs: ^[dynamic]int) {
+	for &x in xs {
+		x = 2
+		append(xs, 1)
+		break
+	}
+}
 
 ok_taken_again :: proc(list: ^[dynamic]int) {
 	p := &list[0]
@@ -202,7 +452,7 @@ ok_pop_other :: proc(list: ^[dynamic]int) {
 }
 
 ok_remove_then_leave :: proc(w: ^World) {
-	for &x, i in w.items {
+	#reverse for &x, i in w.items {
 		if x.hp == 0 {
 			unordered_remove(&w.items, i)
 			continue
@@ -513,4 +763,66 @@ ok_list_cleared :: proc(doc: ^Doc, name: string) {
 	append(&doc.names, strings.clone(name, virtual.arena_allocator(&arena)))
 	clear(&doc.names)
 	virtual.arena_destroy(&arena)
+}
+
+// The way out comes before the removal, so the loop goes on after it.
+loop_leaves_too_early :: proc(xs: ^[dynamic]int, want: int) {
+	for x, i in xs {
+		if x < 0 {
+			break
+		}
+		if x == want {
+			ordered_remove(xs, i) // want
+		}
+	}
+}
+
+loop_grows_twice :: proc(xs: ^[dynamic]int, more: []int) {
+	for x in xs {
+		append(xs, x) // want
+		append(xs, ..more)
+	}
+}
+
+ok_remove_then_flag :: proc(xs: ^[dynamic]int, want: int) -> bool {
+	found := false
+	for x, i in xs {
+		if x == want {
+			ordered_remove(xs, i)
+			found = true
+		}
+		if found {
+			break
+		}
+	}
+	return found
+}
+
+ok_queue_turns :: proc(queue: ^[dynamic]int) -> (sum: int) {
+	for _ in 0 ..< len(queue) {
+		x := pop_front(queue)
+		sum += x
+		append(queue, x)
+	}
+	return
+}
+
+ok_replace_here :: proc(xs: ^[dynamic]int) {
+	for x, i in xs {
+		if x < 0 {
+			ordered_remove(xs, i)
+			inject_at(xs, i, -x)
+		}
+	}
+}
+
+ok_queue_refilled_by_call :: proc(queue: ^[dynamic]int) {
+	for _ in 0 ..< len(queue) {
+		x := pop_front(queue)
+		put_back(queue, x)
+	}
+}
+
+put_back :: proc(queue: ^[dynamic]int, x: int) {
+	append(queue, x)
 }

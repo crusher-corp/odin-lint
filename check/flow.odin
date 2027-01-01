@@ -52,6 +52,8 @@ Event_Kind :: enum {
 	Call, // after its arguments were evaluated
 	Return, // after its results were evaluated, before deferred statements run
 	Exit, // the procedure is left by `return` or `or_return`, after deferred statements ran
+	Loop, // a `for ... in` loop is about to start
+	Again, // such a loop ran its body and takes its next turn
 	Branch, // a path that is taken only if the condition `node` came out as `holds`
 }
 
@@ -69,6 +71,7 @@ Event :: struct {
 	ranged:    bool, // Write: a loop variable over `rhs`
 	by_ref:    bool, // Write: a loop variable declared as `&x`
 	call:      ^ast.Call_Expr, // Call
+	loop:      ^ast.Range_Stmt, // Loop, Again
 	results:   []^ast.Expr, // Return
 	at:        int, // Exit: offset of what leaves
 	old_fact:  Fact, // Write: the fact the target had before
@@ -677,7 +680,7 @@ exec :: proc(f: ^Flow, stmt: ^ast.Stmt) {
 		})
 	case ^ast.Range_Stmt:
 		eval(f, s.expr, .Index)
-		exec_loop(f, {label = s.label, vals = s.vals, over = s.expr, body = s.body, ranged = true})
+		exec_loop(f, {label = s.label, vals = s.vals, over = s.expr, body = s.body, ranged = true, stmt = s})
 	case ^ast.Unroll_Range_Stmt:
 		eval(f, s.expr, .Index)
 		exec_loop(f, {label = s.label, over = s.expr, body = s.body, ranged = true})
@@ -813,6 +816,7 @@ Loop :: struct {
 	vals:   []^ast.Expr,
 	over:   ^ast.Expr,
 	ranged: bool,
+	stmt:   ^ast.Range_Stmt, // nil for another kind of loop
 }
 
 LOOP_PASSES :: 2
@@ -820,6 +824,9 @@ LOOP_PASSES :: 2
 exec_loop :: proc(f: ^Flow, loop: Loop) {
 	push_frame(f, .Loop, loop.label)
 	exits: [dynamic]State
+	if loop.stmt != nil {
+		emit(f, {kind = .Loop, loop = loop.stmt})
+	}
 	for _ in 0 ..< LOOP_PASSES {
 		start := clone_state(f.state)
 		eval(f, loop.cond)
@@ -834,6 +841,9 @@ exec_loop :: proc(f: ^Flow, loop: Loop) {
 		frame := &f.frames[len(f.frames) - 1]
 		f.state = join_all(f.state, frame.continues[:])
 		clear(&frame.continues)
+		if loop.stmt != nil {
+			emit(f, {kind = .Again, loop = loop.stmt})
+		}
 		exec(f, loop.post)
 		f.state = join(start, f.state)
 	}
