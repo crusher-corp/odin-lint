@@ -64,7 +64,7 @@ MOST_SECONDS := [Pass]int {
 	.Abstract = 120,
 	.Exact    = 30,
 }
-MOST_SECONDS_OF_CALLER :: 15
+MOST_SECONDS_OF_CALLER :: 5
 
 // Stand for the limits until the script is written.
 FULL_LIMIT :: "FULL_LIMIT"
@@ -473,7 +473,9 @@ solve_jobs :: proc(all: ^Prove, jobs: ^[dynamic]Job, provers: []^Prover) {
 				fail("cannot read what the solver said", read_err)
 			}
 			take_answers(run.job.p, string(said))
-			if run.job.p.complaint == "" && time.tick_since(run.since) < SURE_WITHIN {
+			// What the clock stopped is asked again, except of a caller: there nobody waits for a proof.
+			stopped := strings.contains(string(said), "timeout") || time.tick_since(run.since) >= SURE_WITHIN
+			if run.job.p.complaint == "" && (!stopped || run.job.p.calling != nil) {
 				keep_answer(all, i, run.key, string(said))
 			}
 			finish_job(all, jobs, provers, run.job)

@@ -50,9 +50,6 @@ known_answer :: proc(all: ^Prove, key: string) -> (said: string, known: bool) {
 
 // Not being able to keep an answer only costs time.
 keep_answer :: proc(all: ^Prove, i: int, key, said: string) {
-	if strings.contains(said, "timeout") {
-		return
-	}
 	part := fmt.tprintf("%s/%d.keep", all.folder, i)
 	if os.write_entire_file(part, strings.concatenate({key, "\n", said})) == nil {
 		_ = os.rename(part, kept_path(all, key)) // in one step, so nobody reads half of it

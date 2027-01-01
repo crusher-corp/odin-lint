@@ -400,6 +400,9 @@ pplace_of :: proc(p: ^Prover, e: ^ast.Expr) -> PPlace {
 }
 
 pointed :: proc(p: ^Prover, v: Val, node: ^ast.Node) -> PPlace {
+	if p.refused != "" || v.type == nil || v.type.kind != .Pointer || v.type.elem == nil {
+		return no_place(p, node, "the prover cannot follow `%s`", short_text(p, node))
+	}
 	must(p, fmt.aprintf("(not (= (p_obj %s) 0))", v.term), node, "`%s` can be nil", short_text(p, node))
 	term := name_term(p, "Ptr", v.term, "ptr")
 	return {

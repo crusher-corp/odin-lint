@@ -230,8 +230,9 @@ went from 7 of 13 to all 13 with seven lines of contracts. Code that talks to th
 lot, is often more than the prover understands. It says so then, and does not call it proved.
 
 Is that as good as a language made for proofs, such as [Rattle](https://github.com/anthropics/rattle)? No. There, everything
-is proved; here, only what you put a contract on, and callers without a contract are not checked against it. The prover is
-also young. It has been tested on about 4,000 random procedures, but nobody has proved the prover.
+is proved; here, only what you put a contract on. A caller without a contract is looked at too, but only reported when it
+certainly breaks one. The prover is also young. It has been tested on about 4,000 random procedures, but nobody has proved
+the prover.
 
 For code without contracts, no report means that it found nothing, not that there is nothing to find.
 

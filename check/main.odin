@@ -144,31 +144,47 @@ main :: proc() {
 	}
 
 	findings: [dynamic]Finding
+	shown := 0
 	if strict {
 		append(&findings, ..run_strict(&sem, collections))
 	}
 	if prove {
-		append(&findings, ..run_prove(&sem, fmt.aprintf("%s.prove", strings.trim_suffix(path, ".json")), prove_everything))
+		all, broken := run_prove(&sem, fmt.aprintf("%s.prove", strings.trim_suffix(path, ".json")), prove_everything)
+		append(&findings, ..broken)
+		if !as_json { // whoever stops the run from here on has these
+			print_findings(findings[:])
+			shown = len(findings)
+		}
+		append(&findings, ..prove_calls(all, prove_everything))
 	}
 	if !strict && !prove {
 		run_rules(&sem, only, edited, &findings)
 	}
 
-	slice.sort_by(findings[:], proc(a, b: Finding) -> bool {
+	if as_json {
+		sort_findings(findings[:])
+		print_json(findings[:])
+	} else {
+		print_findings(findings[shown:])
+	}
+	if len(findings) > 0 {
+		os.exit(EXIT_FOUND)
+	}
+}
+
+sort_findings :: proc(findings: []Finding) {
+	slice.sort_by(findings, proc(a, b: Finding) -> bool {
 		if a.file != b.file {
 			return a.file < b.file
 		}
 		return a.offset < b.offset
 	})
-	if as_json {
-		print_json(findings[:])
-	} else {
-		for f in findings {
-			fmt.printfln("%s:%d:%d: [%s] %s", f.file, f.line, f.column, f.rule, f.message)
-		}
-	}
-	if len(findings) > 0 {
-		os.exit(EXIT_FOUND)
+}
+
+print_findings :: proc(findings: []Finding) {
+	sort_findings(findings)
+	for f in findings {
+		fmt.printfln("%s:%d:%d: [%s] %s", f.file, f.line, f.column, f.rule, f.message)
 	}
 }
 

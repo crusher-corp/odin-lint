@@ -215,7 +215,13 @@ rc=$?
 case "$rc" in
 0) exit 0 ;;
 1) ;;
-124) note "it compiles, but its contracts were not proved within $limit seconds. What was proved is remembered, so the next edit gets further. Without a limit: $by_hand" ;;
+124)
+	if ! grep -qF '[prove]' <<<"$out"; then
+		done="$(grep -oE 'proved [0-9]+ of [0-9]+ procedures' <<<"$out")"
+		[ -n "$done" ] && note "it compiles. Its contracts were looked at ($done), but not all calls from code without one, within $limit seconds. Without a limit: $by_hand"
+		note "it compiles, but its contracts were not proved within $limit seconds. What was proved is remembered, so the next edit gets further. Without a limit: $by_hand"
+	fi
+	;;
 *) note "it compiles, but its contracts were not proved: ${out:0:300}" ;;
 esac
 found="$(grep -F '[prove]' <<<"$out")"

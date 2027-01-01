@@ -93,7 +93,8 @@ Prove :: struct {
 	unchecked: map[^Check]bool, // files that switch checks off
 }
 
-run_prove :: proc(sem: ^tf.Semantics, folder: string, everything: bool) -> []Finding {
+// Proves the contracts. `prove_calls` then looks at the code without one.
+run_prove :: proc(sem: ^tf.Semantics, folder: string, everything: bool) -> (^Prove, []Finding) {
 	all := new(Prove)
 	all.folder = folder
 	all.guess_ends = everything
@@ -116,8 +117,7 @@ run_prove :: proc(sem: ^tf.Semantics, folder: string, everything: bool) -> []Fin
 	provers := prove_procs(all, todo[:])
 	if everything {
 		print_all(provers)
-		check_callers(all, true)
-		return {}
+		return all, {}
 	}
 	proved := 0
 	for p in provers {
@@ -127,10 +127,21 @@ run_prove :: proc(sem: ^tf.Semantics, folder: string, everything: bool) -> []Fin
 	}
 	report_strays(all, todo[:])
 	fmt.eprintfln("odin-lint: proved %d of %d procedures", proved, len(provers))
-	check_callers(all, false)
+	return all, take_findings(all)
+}
+
+// What calls without a contract around them break. This can take longer than the proofs, so it comes after them.
+prove_calls :: proc(all: ^Prove, everything: bool) -> []Finding {
+	check_callers(all, everything)
+	return take_findings(all)
+}
+
+@(private = "file")
+take_findings :: proc(all: ^Prove) -> []Finding {
 	findings: [dynamic]Finding
-	for c in all.checks {
+	for &c in all.checks {
 		append(&findings, ..c.findings[:])
+		clear(&c.findings)
 	}
 	return findings[:]
 }

@@ -350,8 +350,8 @@ the same one. The same code gets the same calls each time.
   an argument, and memory used after it was freed. Each call is slower, so give it `FUZZ_SECONDS=60`. It says nothing
   about the right procedures of the prover's corpus either.
 
-No finding is no proof. On the corpus of the prover it finds 93 of the 124 procedures with a planted fault, and nothing in
-the 142 right ones that it can call. What it misses are mostly procedures that take a procedure, and faults that need a
+No finding is no proof. On the corpus of the prover it finds 118 of the 153 procedures with a planted fault, and nothing in
+the 174 right ones that it can call. What it misses are mostly procedures that take a procedure, and faults that need a
 global or a NaN.
 
 ## Proofs
@@ -433,8 +433,11 @@ For every input that meets the `requires`, a proved procedure
 - That a procedure that calls itself ever stops doing so.
 - Other threads. A value read atomically can be anything, and a contract about shared memory speaks for one thread only.
 - Use after free. `-strict` does that.
-- Callers without a contract. They are trusted to meet the `requires` and the invariants. They must also not pass a pointer
-  into something that they pass whole in the same call.
+- Every call from code without a contract. Each one is looked at, but briefly, and only one that certainly breaks the
+  `requires` is reported. Many stay undecided; `-prove:all` lists those, often with the `requires` that would settle it. A
+  call through a procedure value is not looked at. Pointers that such a caller is given itself are taken to be non-nil, and
+  one that leaves a struct with a broken invariant is not reported.
+- A caller that passes a pointer into something that it passes whole in the same call.
 - Running out of memory, unless the code asks for the error.
 - Tests: they are not read, so what they do to globals is not seen.
 
@@ -446,13 +449,14 @@ It takes these things as given:
 - Allocators and loggers do not touch the data of the program.
 - Code outside the package gives and keeps no pointer into the middle of an array element.
 
-If it meets code that it does not know, it reports `cannot prove`, with the line and the reason. The common ones are generic
-procedures with constant parameters, `or_break`, `#assert` in a loop, and some addresses of parts of bigger things.
+If it meets code that it does not know, it reports `cannot prove`, with the line and the reason. The common ones are type
+parameters, a `switch` over the type of a union, indexing a map, casts from `rawptr`, `or_break` in the head of a loop, and
+some addresses of parts of bigger things.
 
 ### Limits and speed
 
 A question gets about 10 seconds of work, a procedure two minutes, and up to 8 solvers run at the same time with at most
-2 GB each. What the solver said is kept in `~/.cache/odin-lint/answers`, so only procedures whose questions changed are
+2 GB each. A caller without a contract gets at most 5 seconds for each look at it, after all the proofs are done. What the solver said is kept in `~/.cache/odin-lint/answers`, so only procedures whose questions changed are
 asked again. A ballistics package takes 5 seconds the first time and a quarter of a second after that.
 
 ### How well it works
@@ -482,7 +486,7 @@ Two invariants, four `requires` and one `ensures` brought `ballistics` from 7 to
 Two tests look for errors in the prover itself. `tests/prove_fuzz.py` writes random procedures, runs them, and asks for a
 proof of a wrong result. `tests/prove_sums.py` tries every input of random small sums. The first has seen about 4,000
 procedures. It found false proofs in loops, which are fixed; the more than 900 since then had none. That is good evidence,
-not certainty.
+not certainty. With `callers` as its third argument it does the same for calls from code without a contract.
 
 ## Help with compile errors
 
@@ -535,5 +539,6 @@ Collections come from an `ols.json` above the file. One that is not listed there
 in another, so it reads the whole package and shows all of them. It shows a race when either side is on a changed line, and
 reads the whole package when a file of it imports `core:thread`.
 
-If a package has contracts, `odin-check.sh` also proves them, in at most 20 seconds (`ODIN_PROVE_TIMEOUT`). Without z3, or
-when the time is up, it says so and lets the edit pass.
+If a package has contracts, `odin-check.sh` also proves them, in at most 20 seconds (`ODIN_PROVE_TIMEOUT`), and then looks at
+the calls from code without one. When the time is up, it still reports what was found until then. If that is nothing, or
+there is no z3, it says so and lets the edit pass. The next edit goes on from the answers that are kept.

@@ -155,13 +155,16 @@ ptype_of :: proc(t: ^PTypes, text: string) -> ^PType {
 	t.known[type.name] = type // so a type that holds itself through a pointer ends
 	has :: strings.has_prefix
 	switch {
+	// Kind and sort come first: what it points to may hold the same type again, and is declared with the sort it has then.
 	case has(s, "^"):
-		type.kind, type.sort, type.elem = .Pointer, "Ptr", ptype_of(t, s[1:])
+		type.kind, type.sort = .Pointer, "Ptr"
+		type.elem = ptype_of(t, s[1:])
 	case has(s, "[]"):
-		type.kind, type.sort, type.elem = .Slice, "Slice", ptype_of(t, s[2:])
+		type.kind, type.sort = .Slice, "Slice"
+		type.elem = ptype_of(t, s[2:])
 	case has(s, "[dynamic]"):
-		type.kind, type.sort, type.elem = .Slice, "Slice", ptype_of(t, s[len("[dynamic]"):])
-		type.dynamic_array = true
+		type.kind, type.sort, type.dynamic_array = .Slice, "Slice", true
+		type.elem = ptype_of(t, s[len("[dynamic]"):])
 	case has(s, "bit_set[") && strings.has_suffix(s, "]"):
 		bit_set_type(t, type, s)
 	case has(s, "matrix["):
