@@ -370,6 +370,9 @@ visit_effects :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 	case ^ast.Comp_Lit, ^ast.Basic_Lit:
 		r.effects.makes = true
 	case ^ast.Call_Expr:
+		if is_static_assert(n) {
+			return nil
+		}
 		call_effects(r, n)
 	case ^ast.Selector_Call_Expr:
 		no_effects_known(r, "a call with `->`")
@@ -517,6 +520,16 @@ grown_cell :: proc(r: ^Region, arg: ^ast.Expr, type: ^PType, root: Root) -> Writ
 		return part
 	}
 	return {heap = type.name, root = root, grows = true}
+}
+
+// `#assert(...)`. The compiler has looked at it, and nothing is left of it when the program runs.
+is_static_assert :: proc(e: ^ast.Expr) -> bool {
+	call, is_call := ast.unparen_expr(e).derived.(^ast.Call_Expr)
+	if !is_call {
+		return false
+	}
+	directive, is_directive := ast.unparen_expr(call.expr).derived.(^ast.Basic_Directive)
+	return is_directive && directive.name == "assert"
 }
 
 is_cast :: proc(c: ^Check, call: ^ast.Call_Expr) -> bool {

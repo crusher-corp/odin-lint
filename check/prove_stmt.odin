@@ -151,7 +151,9 @@ run_stmt :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 			exec_list(p, n.stmts)
 		}
 	case ^ast.Expr_Stmt:
-		eval_all(p, n.expr)
+		if !is_static_assert(n.expr) {
+			eval_all(p, n.expr)
+		}
 	case ^ast.Value_Decl:
 		exec_decl(p, n)
 	case ^ast.Assign_Stmt:

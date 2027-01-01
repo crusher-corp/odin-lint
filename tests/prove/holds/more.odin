@@ -214,3 +214,25 @@ Spaced :: struct {
 spaced_push :: proc(s: ^Spaced) {
 	s.tail += 1
 }
+
+Packed :: struct {
+	at:    [4]u16,
+	count: int,
+}
+
+// What the compiler checks is not there when the program runs: not in front of a requirement, and not in a loop.
+// ensures: result <= 4
+most_used :: proc(all: []Packed, most: int) -> int {
+	#assert(size_of(Packed) == 16)
+	assert(most <= 4)
+	#assert(len(Packed{}.at) == 4, "four of them")
+	best := 0
+	// invariant: best <= 4
+	for p in all {
+		#assert(size_of(p.at) == 8)
+		if p.count > best && p.count <= most {
+			best = p.count
+		}
+	}
+	return best
+}
