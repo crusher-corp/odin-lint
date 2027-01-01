@@ -170,7 +170,7 @@ ident_val :: proc(p: ^Prover, n: ^ast.Ident) -> Val {
 
 contract_name :: proc(p: ^Prover, name: string, kind: tf.Entity_Kind) -> (index: i32, ok: bool) {
 	for i in p.all.by_name[name] {
-		e := entity(p.c, i)
+		e := &p.c.sem.entities[i]
 		if e.kind == kind && e.pkg == p.c.file.pkg_name {
 			return i, true
 		}
@@ -195,7 +195,7 @@ spec_place :: proc(p: ^Prover, name: string) -> (place: PPlace, ok: bool) {
 }
 
 constant_val :: proc(p: ^Prover, index: i32, node: ^ast.Node) -> Val {
-	e := entity(p.c, index)
+	e := &p.c.sem.entities[index]
 	type := e.type < 0 ? nil : ptype_of(p.types, p.c.sem.types[e.type])
 	if type != nil {
 		#partial switch type.kind {

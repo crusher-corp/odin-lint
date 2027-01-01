@@ -11,7 +11,8 @@ named by the place of the arena or the allocator. What is allocated from it carr
 - `context.allocator = a` holds until the end of its block, so what is allocated there without naming an allocator is
   from `a`.
 
-A call that is given an allocator is taken to return memory from it. Not seen: a release inside a called procedure.
+A call that is given an allocator is taken to return memory from it. A release inside a called procedure counts if the
+procedure is of the same package. See call_effects.odin.
 */
 package odin_lint
 
@@ -19,9 +20,7 @@ import "core:odin/ast"
 import "core:odin/tokenizer"
 import "core:strings"
 
-@(private = "file")
-TEMP :: Place{-2, "context.temp_allocator"}
-@(private = "file")
+TEMP_REGION :: Place{-2, "context.temp_allocator"}
 DEFAULT :: Place{-2, "context.allocator"}
 // Places from this entity number down stand for what is being returned, one for each offset.
 @(private = "file")
@@ -37,7 +36,7 @@ is_region :: proc(fact: Fact) -> bool {
 
 region_name :: proc(c: ^Check, region: Place) -> string {
 	switch region {
-	case TEMP:
+	case TEMP_REGION:
 		return "temporary memory"
 	case DEFAULT:
 		return "memory of `context.allocator`"
@@ -50,22 +49,26 @@ inside_key :: proc(place: Place) -> Place {
 	return {place.entity, strings.concatenate({place.path, "#inside"})}
 }
 
+// The same for temporary memory alone, so that it is not lost where another path put other memory there.
+temp_key :: proc(place: Place) -> Place {
+	return {place.entity, strings.concatenate({place.path, "#temp"})}
+}
+
 // --- which region ---
 
 is_allocator_value :: proc(c: ^Check, expr: ^ast.Expr) -> bool {
 	switch text_of(c, expr) {
-	case TEMP.path, DEFAULT.path:
+	case TEMP_REGION.path, DEFAULT.path:
 		return true
 	}
 	return strings.has_suffix(type_of(c, expr), "Allocator")
 }
 
-@(private = "file")
 region_of :: proc(f: ^Flow, allocator: ^ast.Expr) -> (region: Place, ok: bool) {
 	expr := unwrap(allocator)
 	switch text_of(f.c, expr) {
-	case TEMP.path:
-		return context_region(f, TEMP, expr.pos.offset)
+	case TEMP_REGION.path:
+		return context_region(f, TEMP_REGION, expr.pos.offset)
 	case DEFAULT.path:
 		return context_region(f, DEFAULT, expr.pos.offset)
 	}
@@ -94,7 +97,6 @@ Context_Search :: struct {
 
 // The region behind `context.allocator` or `context.temp_allocator` for the code at `at`: `field` itself, unless this
 // procedure set it to another one. False when it was set to something this does not know.
-@(private = "file")
 context_region :: proc(f: ^Flow, field: Place, at: int) -> (region: Place, ok: bool) {
 	search := Context_Search{f.c, field.path, at, nil, false}
 	walk_blocks_around(f.lit.body, at, &search, proc(data: rawptr, stmts: []^ast.Stmt) {
@@ -177,7 +179,6 @@ unwrap :: proc(expr: ^ast.Expr) -> ^ast.Expr {
 	return out
 }
 
-@(private = "file")
 is_memory_package :: proc(pkg: string) -> bool {
 	return pkg == "runtime" || pkg == "mem" || pkg == "mem_virtual"
 }
@@ -206,8 +207,9 @@ call_region :: proc(f: ^Flow, call: ^ast.Call_Expr) -> (region: Place, ok: bool)
 		}
 	}
 	if callee.pkg == "fmt" {
-		if strings.has_prefix(callee.called, "tprint") || strings.has_prefix(callee.called, "ctprint") {
-			return context_region(f, TEMP, call.pos.offset)
+		if strings.has_prefix(callee.called, "tprint") ||
+		   strings.has_prefix(callee.called, "ctprint") {
+			return context_region(f, TEMP_REGION, call.pos.offset)
 		}
 	}
 	if !is_new {
@@ -233,7 +235,6 @@ call_region :: proc(f: ^Flow, call: ^ast.Call_Expr) -> (region: Place, ok: bool)
 }
 
 // The fact for a value that is memory of a region, points into some, or holds some.
-@(private = "file")
 region_fact :: proc(f: ^Flow, value: ^ast.Expr) -> (fact: Fact, ok: bool) {
 	expr := unwrap(value)
 	if expr == nil {
@@ -243,8 +244,9 @@ region_fact :: proc(f: ^Flow, value: ^ast.Expr) -> (fact: Fact, ok: bool) {
 	case ^ast.Comp_Lit:
 		for elem in e.elems {
 			field, is_field := elem.derived.(^ast.Field_Value)
-			if fact, ok = region_fact(f, is_field ? field.value : elem); ok {
-				return
+			part := region_fact(f, is_field ? field.value : elem) or_continue
+			if !ok || (part.other == TEMP_REGION && fact.other != TEMP_REGION) {
+				fact, ok = part, true // of several regions the temporary memory ends first
 			}
 		}
 		return
@@ -253,17 +255,19 @@ region_fact :: proc(f: ^Flow, value: ^ast.Expr) -> (fact: Fact, ok: bool) {
 	case ^ast.Auto_Cast:
 		return region_fact(f, e.expr)
 	case ^ast.Call_Expr:
-		callee, known := callee_of(f.c, e)
-		if !known {
+		if _, known := callee_of(f.c, e); !known {
 			if len(e.args) == 1 && owns_memory(text_of(f.c, e.expr)) {
 				return region_fact(f, e.args[0]) // `string(bytes)`
 			}
 			return
 		}
-		if callee.pkg == "strings" && callee.called == "to_string" && len(e.args) == 1 {
-			return region_fact(f, e.args[0])
+		if view, is_view := view_of(f.c, expr); is_view {
+			return region_fact(f, view.of)
 		}
-		region := call_region(f, e) or_return
+		region, allocates := call_region(f, e)
+		if !allocates {
+			region = result_region(f, e) or_return
+		}
 		return {kind = int(Stale_Kind.Held), at = expr.pos.offset, other = region}, true
 	case ^ast.Unary_Expr:
 		if e.op.kind == .And {
@@ -271,6 +275,11 @@ region_fact :: proc(f: ^Flow, value: ^ast.Expr) -> (fact: Fact, ok: bool) {
 		}
 	case ^ast.Slice_Expr:
 		fact = reach(f, expr) or_return
+	case ^ast.Index_Expr:
+		if !is_text(type_of(f.c, expr)) {
+			return
+		}
+		return element_fact(f, e.expr)
 	case:
 		place := place_of(f.c, expr) or_return
 		found: bool
@@ -316,11 +325,14 @@ region_write :: proc(f: ^Flow, e: Event) {
 	if !ok {
 		return
 	}
-	if type != "" && !owns_memory(type) {
-		place = inside_key(place)
-	}
 	fact.from = e.node.pos.offset
 	fact.maybe = false
+	if type != "" && !owns_memory(type) {
+		if fact.other == TEMP_REGION {
+			f.state.facts[temp_key(place)] = fact
+		}
+		place = inside_key(place)
+	}
 	f.state.facts[place] = fact
 }
 
@@ -329,6 +341,7 @@ keep_inside :: proc(f: ^Flow, container: Place, value: ^ast.Expr, at: int) {
 	if value == nil {
 		return
 	}
+	default_written(f, container, value)
 	fact, ok := region_fact(f, value)
 	if !ok {
 		return
@@ -354,7 +367,7 @@ marked_region :: proc(f: ^Flow, call: ^ast.Call_Expr) -> (region: Place, ok: boo
 			return argument_place(f.c, call.args[0])
 		}
 	case "default_temp_allocator_temp_begin":
-		return TEMP, true
+		return TEMP_REGION, true
 	}
 	return
 }
@@ -387,7 +400,44 @@ release_call :: proc(f: ^Flow, callee: Callee, call: ^ast.Call_Expr) -> bool {
 	return true
 }
 
-@(private = "file")
+// `delete(text)` of text that lies in the temporary memory or in an arena: the heap gets an address it never gave.
+// Lists and maps know their own allocator.
+wrong_allocator :: proc(f: ^Flow, callee: Callee, call: ^ast.Call_Expr) {
+	if (callee.called != "delete" && callee.called != "free") || len(call.args) != 1 {
+		return
+	}
+	type := type_of(f.c, call.args[0])
+	if !owns_memory(type) ||
+	   strings.has_prefix(type, "[dynamic]") ||
+	   strings.has_prefix(type, "map[") {
+		return
+	}
+	place, ok := place_of(f.c, call.args[0])
+	fact, known := f.state.facts[place]
+	if !ok || !known || fact.maybe || fact.kind != int(Stale_Kind.Held) {
+		return
+	}
+	heap, is_known := context_region(f, DEFAULT, call.pos.offset)
+	if !is_known || heap != DEFAULT || fact.other == DEFAULT {
+		return
+	}
+	if fact.other != TEMP_REGION &&
+	   !strings.has_suffix(
+			   strings.trim_prefix(entity_type(f.c, fact.other.entity), "^"),
+			   "Arena",
+		   ) {
+		return
+	}
+	report(
+		f.c,
+		call.pos,
+		"`%s` gives `context.allocator` what is %s, allocated on line %d: leave it to that allocator",
+		text_of(f.c, call),
+		region_name(f.c, fact.other),
+		line_of(f.c, fact.at),
+	)
+}
+
 release_region :: proc(f: ^Flow, region: Place, at, since: int) {
 	gone: [dynamic]Place
 	for key, fact in f.state.facts {
@@ -417,7 +467,7 @@ region_return :: proc(f: ^Flow, results: []^ast.Expr) {
 			continue
 		}
 		fact := region_fact(f, expr) or_continue
-		if fact.other == TEMP && in_temp_guard(f, expr.pos.offset) {
+		if fact.other == TEMP_REGION && in_temp_guard(f, expr.pos.offset) {
 			report_returned(f, expr, fact)
 			continue
 		}
@@ -451,7 +501,7 @@ region_exit :: proc(f: ^Flow) {
 			f.c,
 			pos_at(f.c, fact.from),
 			"`%s` still holds %s, which `%s` on line %d released, when this procedure ends: copy it first",
-			strings.trim_suffix(place_name(f.c, key), "#inside"),
+			holder_name(f.c, key),
 			region_name(f.c, fact.other),
 			cause_text(f.c, fact.at),
 			line_of(f.c, fact.at),
@@ -479,7 +529,6 @@ report_results :: proc(f: ^Flow, results: []^ast.Expr) {
 }
 
 // A global, or something reached through a parameter.
-@(private = "file")
 outlives :: proc(c: ^Check, place: Place) -> bool {
 	e := entity(c, place.entity) or_return
 	is_global := e.pkg != "" && !shared_is_inside(c, e)
@@ -490,7 +539,7 @@ outlives :: proc(c: ^Check, place: Place) -> bool {
 // something still points into them, to be filled again.
 @(private = "file")
 ends_here :: proc(c: ^Check, region: Place) -> bool {
-	if region == TEMP {
+	if region == TEMP_REGION {
 		return true
 	}
 	e := entity(c, region.entity) or_return

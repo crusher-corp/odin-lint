@@ -6,8 +6,8 @@ means "on some path". Loops run twice, which carries a fact from the end of the 
 statements run where the program would run them: at the end of their block, and at each return, break, continue and
 or_return that leaves it.
 
-Not seen: what a called procedure does, and anything reached through an index. A call that could have changed a place
-ends the facts about it, so what a rule does not know stays silent.
+Not seen: anything reached through an index. A call that could have changed a place ends the facts about it, so what a
+rule does not know stays silent. What a called procedure of the package does is in call_effects.odin.
 */
 package odin_lint
 
@@ -29,8 +29,9 @@ Fact :: struct {
 }
 
 State :: struct {
-	facts: map[Place]Fact,
-	dead:  bool, // no path gets here
+	facts:   map[Place]Fact,
+	results: map[Place]bool, // results and tested variables known to be zero (false) or not (true), see flow_results.odin
+	dead:    bool, // no path gets here
 }
 
 Use :: enum {
@@ -55,6 +56,7 @@ Event_Kind :: enum {
 	Loop, // a `for ... in` loop is about to start
 	Again, // such a loop ran its body and takes its next turn
 	Branch, // a path that is taken only if the condition `node` came out as `holds`
+	Undo, // the block is left in which `call` stands, whose `@(deferred_...)` partner runs now
 }
 
 Event :: struct {
@@ -66,11 +68,12 @@ Event :: struct {
 	rhs:       ^ast.Expr, // Write: the value, nil when zeroed
 	result:    int, // Write: which result of `rhs`, when one call fills several targets
 	several:   bool, // Write: `rhs` fills several targets
+	targets:   []^ast.Expr, // Write: all of them, then
 	rhs_fact:  Fact, // Write: the fact the value's place had
 	has_fact:  bool, // Write: whether it had one
 	ranged:    bool, // Write: a loop variable over `rhs`
 	by_ref:    bool, // Write: a loop variable declared as `&x`
-	call:      ^ast.Call_Expr, // Call
+	call:      ^ast.Call_Expr, // Call, Undo
 	loop:      ^ast.Range_Stmt, // Loop, Again
 	results:   []^ast.Expr, // Return
 	at:        int, // Exit: offset of what leaves
@@ -81,6 +84,7 @@ Event :: struct {
 }
 
 Flow :: struct {
+	storing:   bool, // the list being read is read only to write one of its elements
 	c:         ^Check,
 	on_event:  proc(f: ^Flow, e: Event),
 	lit:       ^ast.Proc_Lit,
@@ -90,7 +94,9 @@ Flow :: struct {
 	returning: []^ast.Expr, // while deferred statements run because of a return: what it returns
 	own_calls: bool, // the rule decides what a call does to its facts
 	user:      rawptr, // the rule's own data
+	learns:    bool, // one pass of a loop can change what the next finds without a change to the state
 	settled:   map[Place]bool, // while they run: named results known to be zero (false) or not (true)
+	results:   map[Place]bool, // the named results and tested variables that are followed. False: a pointer to it was taken
 }
 
 Frame_Kind :: enum {
@@ -109,15 +115,16 @@ Frame :: struct {
 }
 
 // Runs every procedure in the file through `on_event`, each starting with no facts.
-run_flow :: proc(c: ^Check, on_event: proc(f: ^Flow, e: Event)) {
+run_flow :: proc(c: ^Check, on_event: proc(f: ^Flow, e: Event), own_calls := false) {
 	for p in c.procs {
 		if is_inactive(c, p.lit) {
 			continue
 		}
 		f := Flow {
-			c        = c,
-			on_event = on_event,
-			lit      = p.lit,
+			c         = c,
+			on_event  = on_event,
+			lit       = p.lit,
+			own_calls = own_calls,
 		}
 		exec(&f, p.lit.body)
 	}
@@ -143,6 +150,8 @@ place_of :: proc(c: ^Check, expr: ^ast.Expr) -> (place: Place, ok: bool) {
 	case ^ast.Deref_Expr:
 		base := place_of(c, e.expr) or_return
 		return {base.entity, strings.concatenate({base.path, "^"})}, true
+	case ^ast.Index_Expr:
+		return element_place(c, e)
 	}
 	return
 }
@@ -165,7 +174,12 @@ is_within :: proc(inner, outer: Place) -> bool {
 		return false
 	}
 	rest := inner.path[len(outer.path):]
-	return rest == "" || strings.has_suffix(outer.path, ".") || strings.index_byte(".^#", rest[0]) >= 0
+	return(
+		rest == "" ||
+		strings.has_suffix(outer.path, ".") ||
+		strings.has_suffix(outer.path, "[") ||
+		strings.index_byte(".^#[", rest[0]) >= 0 \
+	)
 }
 
 forget :: proc(state: ^State, place: Place) {
@@ -184,35 +198,81 @@ clone_state :: proc(s: State) -> State {
 	out := State {
 		dead = s.dead,
 	}
+	// A third of the run went into growing these step by step.
+	reserve(&out.facts, len(s.facts))
+	reserve(&out.results, len(s.results))
 	for key, fact in s.facts {
 		out.facts[key] = fact
+	}
+	for place, nonzero in s.results {
+		out.results[place] = nonzero
 	}
 	return out
 }
 
-// Where two paths meet. A fact held on one of them only is kept, marked `maybe`.
+// Where two paths meet. A fact held on one of them only is kept, marked `maybe`. Uses up both: the result is made of
+// their maps, as every path that ends here is gone afterwards, and a copy at each branch took half of the run.
 join :: proc(a, b: State) -> State {
 	if a.dead {
-		return clone_state(b)
+		return b
 	}
-	out := clone_state(a)
 	if b.dead {
-		return out
+		return a
 	}
-	for _, &fact in out.facts {
-		fact.maybe = true
+	out := a
+	for key, &mine in out.facts {
+		fact, both := b.facts[key]
+		if !both {
+			mine.maybe = true
+			continue
+		}
+		maybe := mine.maybe || fact.maybe || mine.kind != fact.kind
+		mine = mine.kind >= fact.kind ? mine : fact
+		mine.maybe = maybe
 	}
 	for key, fact in b.facts {
-		mine, both := a.facts[key]
-		merged := fact
-		merged.maybe = true
-		if both {
-			merged = mine.kind >= fact.kind ? mine : fact
-			merged.maybe = mine.maybe || fact.maybe || mine.kind != fact.kind
+		if key not_in out.facts {
+			out.facts[key] = fact
+			(&out.facts[key]).maybe = true
 		}
-		out.facts[key] = merged
+	}
+	unsure: [dynamic]Place
+	for place, nonzero in out.results {
+		if other, known := b.results[place]; !known || other != nonzero {
+			append(&unsure, place)
+		}
+	}
+	for place in unsure {
+		delete_key(&out.results, place)
 	}
 	return out
+}
+
+// Whether `join(a, b)` is the same as `a`.
+adds_nothing :: proc(a, b: State) -> bool {
+	if b.dead {
+		return true
+	}
+	if a.dead || len(b.facts) > len(a.facts) || len(b.results) < len(a.results) {
+		return false
+	}
+	for key, mine in a.facts {
+		fact, both := b.facts[key]
+		if both ? fact != mine : !mine.maybe {
+			return false
+		}
+	}
+	for key in b.facts {
+		if key not_in a.facts {
+			return false
+		}
+	}
+	for place, nonzero in a.results {
+		if other, known := b.results[place]; !known || other != nonzero {
+			return false
+		}
+	}
+	return true
 }
 
 emit :: proc(f: ^Flow, e: Event) {
@@ -241,6 +301,7 @@ eval :: proc(f: ^Flow, expr: ^ast.Expr, use := Use.Value) {
 	case ^ast.Index_Expr:
 		eval(f, e.expr, .Index)
 		eval(f, e.index)
+		read(f, expr, use)
 	case ^ast.Matrix_Index_Expr:
 		eval(f, e.expr, .Index)
 		eval(f, e.row_index)
@@ -253,6 +314,7 @@ eval :: proc(f: ^Flow, expr: ^ast.Expr, use := Use.Value) {
 		if e.op.kind == .And {
 			eval_target(f, e.expr)
 			place, ok := place_of(f.c, e.expr)
+			share_result(f, e.expr)
 			emit(f, {kind = .Address, node = expr, place = place, has_place = ok, use = use})
 		} else {
 			eval(f, e.expr)
@@ -260,8 +322,8 @@ eval :: proc(f: ^Flow, expr: ^ast.Expr, use := Use.Value) {
 	case ^ast.Binary_Expr:
 		#partial switch e.op.kind {
 		case .Cmp_And, .Cmp_Or:
-			eval(f, e.left)
-			eval_maybe(f, e.right)
+			holds, fails := eval_cond(f, expr)
+			f.state = join(holds, fails)
 		case .Cmp_Eq, .Not_Eq:
 			eval(f, e.left, .Compare)
 			eval(f, e.right, .Compare)
@@ -270,8 +332,13 @@ eval :: proc(f: ^Flow, expr: ^ast.Expr, use := Use.Value) {
 			eval(f, e.right)
 		}
 	case ^ast.Ternary_If_Expr:
-		eval(f, e.cond)
-		eval_either(f, e.x, e.y, use)
+		holds, fails := eval_cond(f, e.cond)
+		f.state = holds
+		eval(f, e.x, use)
+		after_x := f.state
+		f.state = fails
+		eval(f, e.y, use)
+		f.state = join(after_x, f.state)
 	case ^ast.Ternary_When_Expr:
 		eval_either(f, e.x, e.y, use)
 	case ^ast.Or_Else_Expr:
@@ -324,6 +391,9 @@ eval_call :: proc(f: ^Flow, e: ^ast.Call_Expr, use: Use) {
 	} else if selector, ok := ast.unparen_expr(e.expr).derived.(^ast.Selector_Expr); ok {
 		eval_base(f, selector.expr) // `s.callback(x)` and `s->method(x)` read `s`
 	}
+	if known && only_names(f.c, callee) {
+		return
+	}
 	target := released(f.c, e) or_else nil
 	for arg in e.args {
 		eval(f, arg, arg == target ? .Release : .Arg)
@@ -332,9 +402,25 @@ eval_call :: proc(f: ^Flow, e: ^ast.Call_Expr, use: Use) {
 	if !f.own_calls && (!known || callee.pkg != "runtime") {
 		forget_reachable(f, e)
 	}
+	if known && is_undone(f.c, callee) {
+		defer_undo(f, e)
+	}
 	if known && never_returns(f.c, callee) {
 		f.state.dead = true
 	}
+}
+
+// A call such as `size_of(p^)` looks at the type of its argument. Nothing is read.
+only_names :: proc(c: ^Check, callee: Callee) -> bool {
+	switch callee.called {
+	case "size_of", "align_of", "offset_of", "offset_of_by_string", "type_of", "typeid_of":
+		return(
+			callee.pkg == "runtime" ||
+			callee.pkg == "intrinsics" ||
+			entity(c, callee.entity).kind == .Builtin \
+		)
+	}
+	return false
 }
 
 // The exported types leave out `-> !`, so this knows the core procedures by name and reads the declarations of
@@ -362,18 +448,22 @@ never_returns :: proc(c: ^Check, callee: Callee) -> bool {
 // What a call to the built-in `free` or `delete` releases.
 released :: proc(c: ^Check, call: ^ast.Call_Expr) -> (target: ^ast.Expr, ok: bool) {
 	callee := callee_of(c, call) or_return
-	if callee.pkg != "runtime" || len(call.args) == 0 {
+	if len(call.args) == 0 {
 		return
 	}
-	switch callee.called {
-	case "free", "delete":
-		return call.args[0], true
+	switch callee.pkg {
+	case "runtime", "libc", "posix":
+		return call.args[0], callee.called == "free" || callee.called == "delete"
+	case "mem":
+		frees := callee.called == "free" || callee.called == "free_with_size"
+		return call.args[0], frees || strings.has_prefix(callee.called, "delete")
 	}
 	return
 }
 
 // Ends the facts about everything the called procedure could have written: globals, `&x`, and what pointers reach.
-forget_reachable :: proc(f: ^Flow, call: ^ast.Call_Expr) {
+// Returns those places, without the globals.
+forget_reachable :: proc(f: ^Flow, call: ^ast.Call_Expr) -> []Place {
 	gone: [dynamic]Place
 	for key in f.state.facts {
 		if e, known := entity(f.c, key.entity); known && e.pkg != "" {
@@ -383,29 +473,34 @@ forget_reachable :: proc(f: ^Flow, call: ^ast.Call_Expr) {
 	for key in gone {
 		delete_key(&f.state.facts, key)
 	}
+	reached: [dynamic]Place
 	for arg in call.args {
-		forget_through(f, arg)
+		reach_through(f, arg, &reached)
 	}
 	if selector, ok := ast.unparen_expr(call.expr).derived.(^ast.Selector_Expr); ok {
-		forget_through(f, selector.expr) // `s->method()` passes s
+		reach_through(f, selector.expr, &reached) // `s->method()` passes s
 	}
+	for place in reached {
+		forget(&f.state, place)
+	}
+	return reached[:]
 }
 
-forget_through :: proc(f: ^Flow, passed: ^ast.Expr) {
+reach_through :: proc(f: ^Flow, passed: ^ast.Expr, reached: ^[dynamic]Place) {
 	expr := ast.unparen_expr(passed)
 	if field, ok := expr.derived.(^ast.Field_Value); ok {
 		expr = field.value
 	}
 	if unary, ok := expr.derived.(^ast.Unary_Expr); ok && unary.op.kind == .And {
 		if place, found := place_of(f.c, unary.expr); found {
-			forget(&f.state, place)
+			append(reached, place)
 		}
 		return
 	}
 	place, ok := place_of(f.c, expr)
 	if ok && is_pointer(type_of(f.c, expr)) {
-		forget(&f.state, {place.entity, strings.concatenate({place.path, "."})})
-		forget(&f.state, {place.entity, strings.concatenate({place.path, "^"})})
+		append(reached, Place{place.entity, strings.concatenate({place.path, "."})})
+		append(reached, Place{place.entity, strings.concatenate({place.path, "^"})})
 	}
 }
 
@@ -433,12 +528,52 @@ eval_target :: proc(f: ^Flow, expr: ^ast.Expr) {
 	case ^ast.Paren_Expr:
 		eval_target(f, e.expr)
 	case ^ast.Selector_Expr:
+		f.storing = true
 		eval_base(f, e.expr)
+		f.storing = false
 	case ^ast.Deref_Expr:
 		eval(f, e.expr, .Deref)
+	case ^ast.Index_Expr:
+		f.storing = true
+		eval(f, e.expr, .Index)
+		f.storing = false
+		eval(f, e.index)
 	case:
 		eval(f, expr)
 	}
+}
+
+// Evaluates a condition and gives the state where it holds and the state where it does not. After `a || p == nil`
+// does not hold, both sides were evaluated.
+eval_cond :: proc(f: ^Flow, cond: ^ast.Expr) -> (holds, fails: State) {
+	if cond != nil {
+		#partial switch e in cond.derived {
+		case ^ast.Paren_Expr:
+			return eval_cond(f, e.expr)
+		case ^ast.Unary_Expr:
+			if e.op.kind == .Not {
+				fails, holds = eval_cond(f, e.expr)
+				return
+			}
+		case ^ast.Binary_Expr:
+			if e.op.kind == .Cmp_And {
+				left_holds, left_fails := eval_cond(f, e.left)
+				f.state = left_holds
+				holds, fails = eval_cond(f, e.right)
+				return holds, join(left_fails, fails)
+			}
+			if e.op.kind == .Cmp_Or {
+				left_holds, left_fails := eval_cond(f, e.left)
+				f.state = left_fails
+				holds, fails = eval_cond(f, e.right)
+				return join(left_holds, holds), fails
+			}
+		}
+	}
+	eval(f, cond)
+	holds, fails = f.state, clone_state(f.state)
+	learn_results(f, cond, &holds, &fails)
+	return
 }
 
 // Evaluates something that only some paths reach.
@@ -474,103 +609,34 @@ run_defers :: proc(f: ^Flow, base: int) {
 	defer f.defers = pending
 	for i := len(pending) - 1; i >= base; i -= 1 {
 		f.defers = {}
+		if undo, is_undo := pending[i].derived.(^ast.Defer_Stmt); is_undo {
+			call := undo.stmt.derived.(^ast.Expr_Stmt).expr.derived.(^ast.Call_Expr)
+			emit(f, {kind = .Undo, node = call, call = call})
+			continue
+		}
 		exec(f, pending[i])
 	}
 }
 
-// --- results a deferred statement tests ---
-
-// `return p, nil` sets the named result `err` to nil before `defer if err != nil {...}` runs.
-settle_results :: proc(f: ^Flow, results: []^ast.Expr) {
-	names := result_names(f)
-	if len(names) != len(results) {
-		return
-	}
-	for name, i in names {
-		place := place_of(f.c, name) or_continue
-		if nonzero, known := is_nonzero(results[i]); known {
-			f.settled[place] = nonzero
+// True for a procedure declared with `@(deferred_in=partner)` and the like, such as `sync.guard`.
+is_undone :: proc(c: ^Check, callee: Callee) -> bool {
+	e := entity(c, callee.entity) or_return
+	for attribute in e.attributes {
+		if strings.has_prefix(attribute.name, "deferred") {
+			return true
 		}
 	}
+	return false
 }
 
-// `or_return` leaves with the last result set to what failed: false, or an error that is not nil.
-settle_failure :: proc(f: ^Flow) {
-	names := result_names(f)
-	if len(names) == 0 {
-		return
-	}
-	last := names[len(names) - 1]
-	if place, ok := place_of(f.c, last); ok {
-		f.settled[place] = type_of(f.c, last) != "bool"
-	}
-}
-
-result_names :: proc(f: ^Flow) -> []^ast.Expr {
-	names: [dynamic]^ast.Expr
-	if f.lit.type.results != nil {
-		for field in f.lit.type.results.list {
-			append(&names, ..field.names)
-		}
-	}
-	return names[:]
-}
-
-is_nonzero :: proc(expr: ^ast.Expr) -> (nonzero, known: bool) {
-	#partial switch e in expr.derived {
-	case ^ast.Paren_Expr:
-		return is_nonzero(e.expr)
-	case ^ast.Ident:
-		return e.name == "true", e.name == "nil" || e.name == "false" || e.name == "true"
-	case ^ast.Implicit_Selector_Expr:
-		return false, e.field.name == "None"
-	case ^ast.Comp_Lit:
-		return false, e.type == nil && len(e.elems) == 0
-	}
-	return
-}
-
-// What a condition comes to, when named results settle it.
-settled_truth :: proc(f: ^Flow, cond: ^ast.Expr) -> (holds, known: bool) {
-	if cond == nil || len(f.settled) == 0 {
-		return
-	}
-	#partial switch e in cond.derived {
-	case ^ast.Paren_Expr:
-		return settled_truth(f, e.expr)
-	case ^ast.Ident:
-		place := place_of(f.c, e) or_return
-		return f.settled[place]
-	case ^ast.Unary_Expr:
-		if e.op.kind == .Not {
-			holds = settled_truth(f, e.expr) or_return
-			return !holds, true
-		}
-	case ^ast.Binary_Expr:
-		#partial switch e.op.kind {
-		case .Cmp_And, .Cmp_Or:
-			decides := e.op.kind == .Cmp_Or // `true ||` and `false &&` settle it alone
-			left, left_known := settled_truth(f, e.left)
-			right, right_known := settled_truth(f, e.right)
-			if (left_known && left == decides) || (right_known && right == decides) {
-				return decides, true
-			}
-			return !decides, left_known && right_known
-		case .Cmp_Eq, .Not_Eq:
-			value, other := e.left, e.right
-			if _, ok := is_nonzero(value); ok {
-				value, other = other, value
-			}
-			other_nonzero := is_nonzero(other) or_return
-			place := place_of(f.c, value) or_return
-			nonzero := f.settled[place] or_return
-			if nonzero && other_nonzero && type_of(f.c, value) != "bool" {
-				return // two values that are not zero can still differ
-			}
-			return (nonzero == other_nonzero) == (e.op.kind == .Cmp_Eq), true
-		}
-	}
-	return
+// A deferred statement is kept without its `defer`, so one that still has it marks the partner of a call.
+@(private = "file")
+defer_undo :: proc(f: ^Flow, call: ^ast.Call_Expr) {
+	stmt := ast.new(ast.Expr_Stmt, call.pos, call.end)
+	stmt.expr = call
+	mark := ast.new(ast.Defer_Stmt, call.pos, call.end)
+	mark.stmt = stmt
+	append(&f.defers, mark)
 }
 
 branch :: proc(f: ^Flow, is_break: bool, label: string) {
@@ -622,6 +688,9 @@ exec_block :: proc(f: ^Flow, stmts: []^ast.Stmt) {
 }
 
 exec :: proc(f: ^Flow, stmt: ^ast.Stmt) {
+	if stmt == f.lit.body && stmt != nil {
+		start_results(f)
+	}
 	if stmt == nil || f.state.dead {
 		return
 	}
@@ -649,6 +718,11 @@ exec :: proc(f: ^Flow, stmt: ^ast.Stmt) {
 			}
 		}
 		assign(f, s.lhs, s.rhs)
+		if s.op.kind != .Eq {
+			for target in s.lhs {
+				forget_result(f, target)
+			}
+		}
 	case ^ast.Defer_Stmt:
 		append(&f.defers, s.stmt)
 	case ^ast.Return_Stmt:
@@ -657,7 +731,11 @@ exec :: proc(f: ^Flow, stmt: ^ast.Stmt) {
 		}
 		emit(f, {kind = .Return, results = s.results})
 		f.returning = s.results
-		settle_results(f, s.results)
+		if len(s.results) == 0 {
+			settle_known(f)
+		} else {
+			settle_results(f, s.results)
+		}
 		run_defers(f, 0)
 		emit(f, {kind = .Exit, at = s.pos.offset})
 		f.returning = nil
@@ -748,6 +826,7 @@ assign :: proc(f: ^Flow, targets, values: []^ast.Expr) {
 			e.rhs = values[0]
 			e.result = i
 			e.several = true
+			e.targets = targets
 		}
 		if source, ok := place_of(f.c, e.rhs); ok {
 			e.rhs_fact, e.has_fact = f.state.facts[source]
@@ -761,6 +840,7 @@ assign :: proc(f: ^Flow, targets, values: []^ast.Expr) {
 	for e in writes {
 		if e.has_place {
 			forget(&f.state, e.place)
+			note_result(f, e)
 		}
 	}
 	for e in writes {
@@ -772,15 +852,16 @@ exec_if :: proc(f: ^Flow, s: ^ast.If_Stmt) {
 	base := len(f.defers)
 	push_frame(f, .Block, s.label)
 	exec(f, s.init)
-	eval(f, s.cond)
-	if holds, known := settled_truth(f, s.cond); known {
-		exec(f, holds ? s.body : s.else_stmt)
+	holds, fails := eval_cond(f, s.cond)
+	if truth, known := settled_truth(f, s.cond); known {
+		f.state = truth ? holds : fails
+		exec(f, truth ? s.body : s.else_stmt)
 	} else {
-		before := clone_state(f.state)
+		f.state = holds
 		emit(f, {kind = .Branch, node = s.cond, holds = true})
 		exec(f, s.body)
 		after_body := f.state
-		f.state = before
+		f.state = fails
 		emit(f, {kind = .Branch, node = s.cond, holds = false})
 		exec(f, s.else_stmt)
 		f.state = join(after_body, f.state)
@@ -829,10 +910,7 @@ exec_loop :: proc(f: ^Flow, loop: Loop) {
 	}
 	for _ in 0 ..< LOOP_PASSES {
 		start := clone_state(f.state)
-		eval(f, loop.cond)
-		if loop.ranged || loop.cond != nil {
-			append(&exits, loop_exit(f, loop.cond))
-		}
+		loop_cond(f, loop, &exits)
 		if loop.cond != nil {
 			emit(f, {kind = .Branch, node = loop.cond, holds = true})
 		}
@@ -845,27 +923,31 @@ exec_loop :: proc(f: ^Flow, loop: Loop) {
 			emit(f, {kind = .Again, loop = loop.stmt})
 		}
 		exec(f, loop.post)
+		settled := !f.learns && adds_nothing(start, f.state)
 		f.state = join(start, f.state)
+		if settled {
+			break // another pass would start from the same state, and loops in loops double the work at each level
+		}
 	}
-	if !loop.ranged {
-		eval(f, loop.cond)
-	}
-	if loop.ranged || loop.cond != nil {
-		append(&exits, loop_exit(f, loop.cond))
-	}
+	loop_cond(f, loop, &exits)
 	f.state = join_all(State{dead = true}, exits[:])
 	f.state = join_all(f.state, pop(&f.frames).breaks[:])
 }
 
-// The state in which the loop ends because its condition no longer holds.
-loop_exit :: proc(f: ^Flow, cond: ^ast.Expr) -> State {
-	staying := clone_state(f.state)
-	if cond != nil {
-		emit(f, {kind = .Branch, node = cond, holds = false})
+// Evaluates the condition, adds the state in which the loop ends because it no longer holds, and goes on with the
+// state in which it does.
+loop_cond :: proc(f: ^Flow, loop: Loop, exits: ^[dynamic]State) {
+	if loop.cond == nil {
+		if loop.ranged {
+			append(exits, clone_state(f.state))
+		}
+		return
 	}
-	left := f.state
-	f.state = staying
-	return left
+	holds, fails := eval_cond(f, loop.cond)
+	f.state = fails
+	emit(f, {kind = .Branch, node = loop.cond, holds = false})
+	append(exits, f.state)
+	f.state = holds
 }
 
 bind_loop_values :: proc(f: ^Flow, loop: Loop) {

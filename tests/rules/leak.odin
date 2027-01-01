@@ -18,8 +18,10 @@ Kind :: enum {
 
 kept: []u8
 
-keep :: proc(p: ^int) {}
-keep_bytes :: proc(b: []u8) {}
+kept_int: ^int
+
+keep :: proc(p: ^int) {kept_int = p}
+keep_bytes :: proc(b: []u8) {kept = b}
 fail :: proc() -> bool {return false}
 try :: proc() -> (ok: bool) {return false}
 
@@ -134,6 +136,112 @@ lost_in_a_loop :: proc() {
 named_context_allocator :: proc() {
 	b := make([]u8, 4, context.allocator) // want
 	b[0] = 1
+}
+
+Mesh :: struct {
+	points: []int,
+}
+
+numbers :: proc(n: int) -> []int {
+	out := make([]int, n)
+	return out
+}
+
+numbers_of :: proc(n: int) -> []int {
+	return numbers(n * 2)
+}
+
+total :: proc(list: []int) -> (sum: int) {
+	for x in list {
+		sum += x
+	}
+	return
+}
+
+fill :: proc(m: ^Mesh, n: int) {
+	m.points = make([]int, n)
+}
+
+dropped_in_len :: proc() -> int {
+	return len(numbers(3)) // want
+}
+
+dropped_by_index :: proc() -> int {
+	return numbers(3)[0] // want
+}
+
+dropped_by_a_loop :: proc() -> (sum: int) {
+	for x in numbers(3) { 	// want
+		sum += x
+	}
+	return
+}
+
+dropped_by_name :: proc() {
+	_ = numbers_of(3) // want
+}
+
+dropped_by_a_helper :: proc() -> int {
+	return total(numbers(3)) // want
+}
+
+never_freed_result :: proc() -> int {
+	list := numbers_of(3) // want
+	return list[0]
+}
+
+only_lent :: proc() -> int {
+	list := make([]int, 3) // want
+	return total(list)
+}
+
+filled_twice :: proc() {
+	m: Mesh
+	fill(&m, 1)
+	fill(&m, 2) // want
+	delete(m.points)
+}
+
+filled_in_a_loop :: proc() {
+	m: Mesh
+	for i in 0 ..< 3 {
+		fill(&m, i) // want
+	}
+	delete(m.points)
+}
+
+numbers_or_not :: proc(n: int) -> (out: []int, ok: bool) {
+	list := make([]int, n)
+	if n == 9 {
+		delete(list)
+		return nil, false
+	}
+	return list, true
+}
+
+// The second `ok` says nothing of the first list.
+second_one_failed :: proc() {
+	a, ok := numbers_or_not(3) // want
+	if !ok {
+		return
+	}
+	b: []int
+	b, ok = numbers_or_not(4)
+	if !ok {
+		return
+	}
+	delete(a)
+	delete(b)
+}
+
+next_after_success :: proc() {
+	for n in 0 ..< 3 {
+		list, ok := numbers_or_not(n) // want
+		if ok {
+			continue
+		}
+		delete(list)
+	}
 }
 
 // --- correct ---
@@ -374,4 +482,124 @@ inherits_scratch :: proc() -> int {
 inherits_deeper :: proc() -> int {
 	b := make([]u8, 4)
 	return len(b)
+}
+
+same_list :: proc(list: []int) -> []int {
+	return list
+}
+
+drop_list :: proc(list: []int) {
+	delete(list)
+}
+
+mesh_destroy :: proc(m: ^Mesh) {
+	delete(m.points)
+	m.points = nil
+}
+
+refill :: proc(m: ^Mesh, n: int) {
+	delete(m.points)
+	m.points = make([]int, n)
+}
+
+fill_once :: proc(m: ^Mesh) {
+	if m.points == nil {
+		m.points = make([]int, 4)
+	}
+}
+
+numbers_with :: proc(n: int, allocator := context.allocator) -> []int {
+	return make([]int, n, allocator)
+}
+
+kept_mesh: ^Mesh
+
+result_freed :: proc() -> int {
+	list := numbers_of(3)
+	defer delete(list)
+	return total(list)
+}
+
+result_freed_by_a_helper :: proc() {
+	drop_list(numbers(3))
+	list := numbers(3)
+	drop_list(list)
+}
+
+handed_back_through :: proc() -> []int {
+	return same_list(numbers(3))
+}
+
+freed_through :: proc() {
+	list := same_list(numbers(3))
+	delete(list)
+}
+
+filled_then_destroyed :: proc() {
+	m: Mesh
+	fill(&m, 1)
+	mesh_destroy(&m)
+	fill(&m, 2)
+	delete(m.points)
+	fill(&m, 3)
+	mesh_destroy(&m)
+}
+
+filled_by_careful_helpers :: proc() {
+	m: Mesh
+	refill(&m, 1)
+	refill(&m, 2)
+	fill_once(&m)
+	fill_once(&m)
+	mesh_destroy(&m)
+}
+
+dropped_from_scratch :: proc() -> int {
+	return total(numbers_with(3, context.temp_allocator))
+}
+
+filled_and_moved :: proc(out: ^Mesh) {
+	m: Mesh
+	fill(&m, 1)
+	out^ = m
+	fill(&m, 2)
+	kept_mesh = new_clone(m)
+}
+
+next_after_a_failure :: proc() {
+	for n in 0 ..< 3 {
+		list, ok := numbers_or_not(n)
+		if !ok || n == 7 && !ok {
+			continue
+		}
+		defer delete(list)
+		if n == 2 {
+			continue
+		}
+	}
+	for name in ([]string{"a", "b"}) {
+		data, err := os.read_entire_file(name, context.allocator)
+		if err != nil {
+			continue
+		}
+		delete(data)
+	}
+}
+
+Step :: struct {
+	run: proc(),
+}
+
+STEPS := [?]Step{{in_a_table}}
+
+in_a_table :: proc() {
+	list := make([]int, 3)
+	list[0] = 1
+}
+
+runs_the_table :: proc() {
+	context.allocator = context.temp_allocator
+	for step in STEPS {
+		step.run()
+	}
 }

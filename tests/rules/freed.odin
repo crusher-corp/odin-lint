@@ -259,3 +259,273 @@ ok_after_or_return :: proc() -> (n: int, ok: bool) {
 may_fail :: proc() -> (n: int, ok: bool) {
 	return 1, true
 }
+
+// --- what a called procedure frees ---
+
+Boss :: struct {
+	hp:   int,
+	refs: int,
+	name: string,
+}
+
+Level :: struct {
+	boss: ^Boss,
+	tags: []int,
+}
+
+Squad :: struct {
+	size:   int,
+	leader: ^Boss,
+}
+
+retire :: proc(b: ^Boss) {
+	b^ = {}
+	free(b)
+}
+
+retire_if_any :: proc(b: ^Boss) {
+	if b == nil {
+		return
+	}
+	retire(b)
+}
+
+release :: proc(b: ^Boss) {
+	b.refs -= 1
+	if b.refs == 0 {
+		free(b)
+	}
+}
+
+kill :: proc(l: ^Level) {
+	old := l.boss
+	free(old)
+}
+
+kill_and_clear :: proc(l: ^Level) {
+	free(l.boss)
+	l.boss = nil
+}
+
+replace :: proc(l: ^Level) {
+	free(l.boss)
+	l^ = {
+		boss = new(Boss),
+	}
+}
+
+kill_then_refill :: proc(l: ^Level) {
+	kill(l)
+	fill(l)
+}
+
+fill :: proc(l: ^Level) {
+	l.boss = new(Boss)
+}
+
+hurt :: proc(l: ^Level) {
+	l.boss.hp -= 1
+}
+
+hurt_if_alive :: proc(l: ^Level, alive: bool) {
+	if alive {
+		l.boss.hp -= 1
+	}
+}
+
+squad_end :: proc(s: Squad) {
+	free(s.leader)
+}
+
+free_second :: proc(first, second: ^Boss) {
+	free(second)
+}
+
+tree_free :: proc(n: ^Node) {
+	if n == nil {
+		return
+	}
+	tree_free(n.next)
+	delete(n.buf)
+	free(n)
+}
+
+freed_by_call :: proc(b: ^Boss) {
+	retire(b)
+	b.hp = 1 // want
+}
+
+freed_by_two_calls :: proc(b: ^Boss) -> int {
+	retire_if_any(b)
+	return b.hp // want
+}
+
+freed_by_call_then_here :: proc(b: ^Boss) {
+	retire(b)
+	free(b) // want
+}
+
+freed_tree :: proc(n: ^Node) -> ^Node {
+	tree_free(n)
+	return n.next // want
+}
+
+field_freed_by_call :: proc(l: ^Level) {
+	kill(l)
+	l.boss.hp = 1 // want
+}
+
+field_used_by_call :: proc(l: ^Level) {
+	kill(l)
+	hurt(l) // want
+}
+
+field_freed_by_two_calls :: proc(l: ^Level) {
+	kill(l)
+	kill(l) // want
+}
+
+copy_kept_over_call :: proc(l: ^Level) {
+	boss := l.boss
+	kill_and_clear(l)
+	boss.hp = 1 // want
+}
+
+by_name :: proc(a, b: ^Boss) {
+	free_second(second = a, first = b)
+	b.hp = 1
+	a.hp = 1 // want
+}
+
+deferred_call :: proc() -> ^Boss {
+	b := new(Boss)
+	defer retire(b)
+	return b // want
+}
+
+two_owners :: proc(b: ^Boss) {
+	one := Squad{1, b}
+	two := Squad {
+		leader = b,
+	}
+	squad_end(one)
+	squad_end(two) // want
+}
+
+owner_copied :: proc(s: Squad) -> int {
+	other := s
+	free(s.leader)
+	return other.leader.hp // want
+}
+
+freed_in_list :: proc(all: []^Boss) {
+	for b in all {
+		if b.hp == 0 {
+			free(b)
+		}
+	}
+	for b in all {
+		b.hp = 1 // want
+	}
+}
+
+// Not bugs.
+
+counted :: proc(b: ^Boss) {
+	release(b)
+	b.hp = 1
+}
+
+cleared_by_call :: proc(l: ^Level) -> bool {
+	kill_and_clear(l)
+	return l.boss == nil || l.boss.hp > 0
+}
+
+replaced_by_call :: proc(l: ^Level) {
+	replace(l)
+	l.boss.hp = 1
+	kill_then_refill(l)
+	hurt(l)
+}
+
+set_after_call :: proc(l: ^Level) {
+	kill(l)
+	l.boss = new(Boss)
+	hurt(l)
+	kill(l)
+	fill(l)
+	hurt(l)
+}
+
+told_apart :: proc(l: ^Level) {
+	kill(l)
+	hurt_if_alive(l, false)
+}
+
+other_freed :: proc(a, b: ^Boss) {
+	free_second(a, b)
+	a.hp = 1
+}
+
+moved_out :: proc(s: ^Squad) -> int {
+	old := s^
+	s.leader = new(Boss)
+	free(old.leader)
+	return s.leader.hp
+}
+
+grown :: proc(n: ^Node) {
+	old := n^
+	n.buf = make([]u8, 2 * len(old.buf))
+	copy(n.buf, old.buf)
+	delete(old.buf)
+	n.buf[0] = 1
+}
+
+refilled_between :: proc(l: ^Level) {
+	old := l.boss
+	fill(l)
+	free(old)
+	l.boss.hp = 1
+}
+
+all_freed :: proc(all: ^[dynamic]^Boss) {
+	for b in all {
+		b.hp = 0
+		free(b)
+	}
+	clear(all)
+	for b in all {
+		b.hp = 1
+	}
+}
+
+some_taken_out :: proc(all: ^[dynamic]^Boss) {
+	kept := 0
+	for b in all {
+		if b.hp == 0 {
+			free(b)
+			continue
+		}
+		all[kept] = b
+		kept += 1
+	}
+	resize(all, kept)
+	for b in all {
+		b.hp = 1
+	}
+}
+
+freed_backwards :: proc(all: ^[dynamic]^Boss) {
+	for turn in 0 ..< 3 {
+		#reverse for b, i in all {
+			if b.hp == turn {
+				free(b)
+				unordered_remove(all, i)
+			}
+		}
+	}
+	for b in all {
+		b.hp = 1
+	}
+}

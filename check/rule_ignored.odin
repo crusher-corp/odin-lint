@@ -67,7 +67,9 @@ ANSWER_PREFIXES := [?]string{"has_", "is_", "was_"}
 Declared :: struct {
 	last:       string, // the name of the last result, "" when it has none
 	optional:   bool,
-	can_be_nil: bool, // its only result is a pointer, and it has a `return nil`
+	can_be_nil: bool, // its first result is a pointer, and it has a `return nil`, see `gives_pointer`
+	several:    bool, // and others follow
+	can_miss:   bool, // its only result is a number, and it has a `return -1`
 }
 
 // What is learnt once for the whole run.
@@ -439,10 +441,10 @@ declared_by :: proc(lit: ^ast.Proc_Lit) -> (declared: Declared) {
 	if results == nil || len(results.list) == 0 {
 		return
 	}
-	if len(results.list) == 1 && len(results.list[0].names) <= 1 {
-		_, is_pointer := results.list[0].type.derived.(^ast.Pointer_Type)
-		declared.can_be_nil = is_pointer && has_return_nil(lit)
-	}
+	pointer: bool
+	pointer, declared.several = gives_pointer(lit)
+	declared.can_be_nil = pointer && has_return_nil(lit)
+	declared.can_miss = !declared.several && has_return_minus_one(lit)
 	names := results.list[len(results.list) - 1].names
 	if len(names) == 0 {
 		return
@@ -453,8 +455,48 @@ declared_by :: proc(lit: ^ast.Proc_Lit) -> (declared: Declared) {
 	return
 }
 
+// Whether the procedure is told the type to make, as `new` is. Those fail only when memory or setup does.
+takes_type :: proc(lit: ^ast.Proc_Lit) -> bool {
+	if lit.type.params == nil {
+		return false
+	}
+	for field in lit.type.params.list {
+		if field.type != nil {
+			if _, is_type := field.type.derived.(^ast.Typeid_Type); is_type {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+@(private = "file")
+has_return_minus_one :: proc(lit: ^ast.Proc_Lit) -> (found: bool) {
+	visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+		if node == nil {
+			return nil
+		}
+		#partial switch n in node.derived {
+		case ^ast.Proc_Lit:
+			return nil
+		case ^ast.Return_Stmt:
+			if len(n.results) != 1 {
+				return nil
+			}
+			if minus, ok := n.results[0].derived.(^ast.Unary_Expr); ok && minus.op.kind == .Sub {
+				number, is_number := number_of(minus.expr)
+				(^bool)(v.data)^ ||= is_number && number == 1
+			}
+		}
+		return v
+	}
+	v := ast.Visitor{visit, &found}
+	ast.walk(&v, lit.body)
+	return
+}
+
 // Whether some `return nil` may surprise a caller. Left out: `if p == nil {return nil}` for a parameter, as that caller
-// passed nil, and procedures that take the type to make, as `new` does: those fail only when memory or setup does.
+// passed nil.
 @(private = "file")
 has_return_nil :: proc(lit: ^ast.Proc_Lit) -> bool {
 	Search :: struct {
@@ -477,7 +519,7 @@ has_return_nil :: proc(lit: ^ast.Proc_Lit) -> bool {
 				return nil
 			}
 		case ^ast.Return_Stmt:
-			s.found ||= len(n.results) == 1 && is_nil(n.results[0])
+			s.found ||= len(n.results) > 0 && is_nil(n.results[0])
 		}
 		return v
 	}
@@ -497,11 +539,6 @@ has_return_nil :: proc(lit: ^ast.Proc_Lit) -> bool {
 	s: Search
 	if lit.type.params != nil {
 		for field in lit.type.params.list {
-			if field.type != nil {
-				if _, takes_type := field.type.derived.(^ast.Typeid_Type); takes_type {
-					return false
-				}
-			}
 			for name in field.names {
 				if ident, ok := name.derived.(^ast.Ident); ok {
 					s.params[ident.name] = true

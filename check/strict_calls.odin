@@ -127,13 +127,14 @@ results_plain :: proc(w: ^Walker, type: string) -> []Value {
 results_bound :: proc(w: ^Walker, call: ^ast.Call_Expr, type: string, args: []Argument) -> []Value {
 	bound: map[string]string
 	open := strings.index_byte(type, '(')
+	close := open < 0 ? -1 : matching_paren(type, open)
 	in_order := true
 	for arg in call.args {
 		_, is_pair := arg.derived.(^ast.Field_Value)
 		in_order &&= !is_pair
 	}
-	if open >= 0 && in_order {
-		params := split_types(type[open + 1:matching_paren(type, open)])
+	if close >= 0 && in_order {
+		params := split_types(type[open + 1:close])
 		for p, i in params {
 			if i < len(args) {
 				bind(w, &bound, result_type(p), args[i].value.type)

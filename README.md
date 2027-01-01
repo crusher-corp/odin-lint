@@ -193,9 +193,23 @@ odin test pkg -vet -vet-style -vet-semicolon -vet-tabs -vet-nil-deref \
 
 It helps, but it does not make Odin as safe as Rust.
 
-**Catching bugs.** `tests/bugs/` holds 22 small programs, each with one kind of bug. 18 are caught at the edit: 7 by the
-compiler with its strict flags on, 11 by odin-lint. The other 4 are caught when a test reaches them. These are simple
-versions of each bug, and harder ones can get past.
+**Catching bugs.** Each program in these two folders holds one bug:
+
+| Programs | Caught at the edit | Caught when a test reaches the bug |
+|---|---|---|
+| `tests/bugs/`: 22 simple ones | 18 | 4 |
+| `tests/hard/`: 30 harder ones, such as a pointer freed by another procedure | 27 | 3 |
+
+The hard ones have a twin in Rust. Its compiler refuses 21 of them and 2 cannot be written at all. Of the other 7, 5 stop
+when they run, one hangs and one goes unnoticed.
+
+That does not make the two equal. The rules here were improved until they caught these programs. On 48 other new ones
+they caught 17 at first, before they were improved for those too. So a bug in a form that nobody thought of can get
+past, and Rust refuses a whole kind of bug in every form.
+
+**Bugs that people really made.** From Odin's own history we took fixes and looked at the code before and after each. Of 27
+fixes that were never looked at while the rules were written, one was for a memory bug. It was caught. That is too few
+to give a rate. Most of the rest were mistakes in logic or maths, which no rule here looks for.
 
 **Helping a model get there faster.** Not shown yet. In one small trial, a model that was given the rules and the error help
 needed more tries than one without them: 22 against 18, for 12 programs. In Rust it needed 12. The trial did not test the
@@ -222,7 +236,7 @@ For code without contracts, no report means that it found nothing, not that ther
 | `fuzz/` | makes up arguments for `checked.sh fuzz` |
 | `integrations/claude-code/` | the Claude Code scripts |
 | `rules/` | advice for the model |
-| `tests/` | the tests; run the scripts in it, such as `tests/bugs.sh` |
+| `tests/` | the tests; run the scripts in it, such as `tests/bugs.sh` and, if you have Rust, `tests/rust.sh` |
 | `bench/` | the trial above |
 
 [docs/details.md](docs/details.md) has the rest: what each rule looks for, how strict mode works, the measurements and the

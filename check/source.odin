@@ -6,6 +6,7 @@ import "core:odin/parser"
 import tf "core:odin/tool-format"
 import "core:odin/tokenizer"
 import "core:os"
+import "core:slice"
 import "core:strings"
 
 Finding :: struct {
@@ -21,6 +22,7 @@ Finding :: struct {
 Proc :: struct {
 	name: string, // "" for a literal with no name
 	lit:  ^ast.Proc_Lit,
+	at:   int, // offset of the name, -1 when it has none
 }
 
 // What a rule gets: one parsed file and what the compiler knows about its names.
@@ -32,6 +34,16 @@ Check :: struct {
 	ignores:  map[int][dynamic]string, // line to the rules silenced there
 	rule:     string,
 	findings: [dynamic]Finding,
+	lines:    []int, // the offset each line starts at
+	elements: bool, // places may lie inside lists, see elements.odin
+}
+
+// Whether file number `file` of the program is in the directory of this one.
+is_own_file :: proc(c: ^Check, file: int) -> bool {
+	if file < 0 || file >= len(c.sem.files) {
+		return false
+	}
+	return os.dir(c.sem.files[file]) == os.dir(c.file.fullpath)
 }
 
 load_file :: proc(sem: ^tf.Semantics, exported: ^tf.Exported_File) -> (c: Check, ok: bool) {
@@ -51,6 +63,7 @@ load_file :: proc(sem: ^tf.Semantics, exported: ^tf.Exported_File) -> (c: Check,
 		sem      = sem,
 		exported = exported,
 		file     = file,
+		lines    = line_starts(file.src),
 	}
 	c.procs = collect_procs(file)
 	collect_ignores(&c)
@@ -60,7 +73,7 @@ load_file :: proc(sem: ^tf.Semantics, exported: ^tf.Exported_File) -> (c: Check,
 collect_procs :: proc(file: ^ast.File) -> []Proc {
 	Collector :: struct {
 		procs: [dynamic]Proc,
-		names: map[^ast.Proc_Lit]string,
+		names: map[^ast.Proc_Lit]^ast.Ident,
 	}
 	visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		if node == nil {
@@ -75,12 +88,16 @@ collect_procs :: proc(file: ^ast.File) -> []Proc {
 					continue
 				}
 				if name, is_ident := n.names[i].derived.(^ast.Ident); is_ident {
-					collector.names[lit] = name.name
+					collector.names[lit] = name
 				}
 			}
 		case ^ast.Proc_Lit:
 			if n.body != nil {
-				append(&collector.procs, Proc{collector.names[n], n})
+				name := collector.names[n]
+				append(
+					&collector.procs,
+					Proc{name == nil ? "" : name.name, n, name == nil ? -1 : name.pos.offset},
+				)
 			}
 		}
 		return v
@@ -137,7 +154,20 @@ report :: proc(c: ^Check, pos: tokenizer.Pos, format: string, args: ..any) {
 }
 
 line_of :: proc(c: ^Check, offset: int) -> int {
-	return 1 + strings.count(c.file.src[:offset], "\n")
+	at, is_start := slice.binary_search(c.lines, offset)
+	return is_start ? at + 1 : at
+}
+
+@(private = "file")
+line_starts :: proc(src: string) -> []int {
+	starts: [dynamic]int
+	append(&starts, 0)
+	for letter, i in transmute([]byte)src {
+		if letter == '\n' {
+			append(&starts, i + 1)
+		}
+	}
+	return starts[:]
 }
 
 text_of :: proc(c: ^Check, node: ^ast.Node) -> string {
@@ -284,8 +314,11 @@ results_of :: proc(type: string) -> []string {
 		return nil
 	}
 	close := matching_paren(type, open)
+	if close < 0 {
+		return nil
+	}
 	arrow := strings.index(type[close:], "->")
-	if close < 0 || arrow < 0 {
+	if arrow < 0 {
 		return nil
 	}
 	rest := strings.trim_space(type[close + arrow + 2:])

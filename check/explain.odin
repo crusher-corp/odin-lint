@@ -363,6 +363,9 @@ elsewhere :: proc(x: ^Explain, file, name: string) -> []string {
 explain_no_field :: proc(x: ^Explain, e: Compile_Error) {
 	m := e.message
 	at := strings.index(m, "has no field")
+	if at < 0 {
+		return
+	}
 	names := strings.split(m[:at], "'")
 	if len(names) < 3 {
 		return

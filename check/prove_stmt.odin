@@ -278,11 +278,14 @@ decl_vals :: proc(p: ^Prover, n: ^ast.Value_Decl) -> []Val {
 			continue
 		}
 		if i < len(n.values) {
-			if _, undefined := n.values[i].derived.(^ast.Undef); undefined {
+			if _, undefined := n.values[i].derived.(^ast.Undef); undefined && type != nil {
 				vals[i] = unknown_val(p, type, "undefined")
 			} else {
 				vals[i] = convert(p, val_of(p, n.values[i], type), type, n)
 			}
+			continue
+		}
+		if type == nil {
 			continue
 		}
 		zero, ok := zero_of(type)

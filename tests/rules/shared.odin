@@ -527,3 +527,284 @@ task_quietly :: proc(task: thread.Task) {
 	s := (^State)(task.data)
 	s.total = 1
 }
+
+// --- one thread and its own lock: found ---
+
+Vault :: struct {
+	lock:   sync.Mutex,
+	gate:   sync.RW_Mutex,
+	again:  sync.Recursive_Mutex,
+	inner:  ^Vault,
+	shut:   bool,
+	amount: int,
+}
+
+vault_lock: sync.Mutex
+
+deposit :: proc(v: ^Vault, n: int) {
+	sync.lock(&v.lock)
+	defer sync.unlock(&v.lock)
+	v.amount += n
+}
+
+deposit_guarded :: proc(v: ^Vault, n: int) {
+	sync.guard(&v.lock)
+	v.amount += n
+}
+
+deposit_twice :: proc(v: ^Vault, n: int) {
+	deposit(v, n)
+	deposit_guarded(v, n)
+}
+
+lock_by_pointer :: proc(m: ^sync.Mutex) {
+	sync.lock(m)
+}
+
+take_global :: proc() {
+	if sync.guard(&vault_lock) {
+		frames += 1
+	}
+}
+
+locked_twice_in_a_row :: proc(v: ^Vault) {
+	sync.lock(&v.lock)
+	sync.lock(&v.lock) // want
+	sync.unlock(&v.lock)
+}
+
+locked_again_by_a_helper :: proc(v: ^Vault) {
+	sync.lock(&v.lock)
+	deposit(v, 1) // want
+	sync.unlock(&v.lock)
+}
+
+locked_again_two_calls_down :: proc(v: ^Vault) {
+	sync.guard(&v.lock)
+	deposit_twice(v, 1) // want
+}
+
+locked_again_in_a_field :: proc(v: ^Vault) {
+	sync.lock(&v.inner.lock)
+	deposit(v.inner, 1) // want
+	sync.unlock(&v.inner.lock)
+}
+
+locked_again_by_value :: proc() {
+	v: Vault
+	if sync.guard(&v.lock) {
+		deposit(&v, 1) // want
+	}
+}
+
+locked_by_helpers_only :: proc(v: ^Vault) {
+	lock_by_pointer(&v.lock)
+	deposit(v, 1) // want
+	sync.unlock(&v.lock)
+}
+
+locked_again_before_the_unlock_runs :: proc(v: ^Vault) {
+	sync.lock(&v.lock)
+	defer sync.unlock(&v.lock)
+	defer deposit(v, 1) // want
+	v.amount = 0
+}
+
+locked_global_again :: proc() {
+	sync.lock(&vault_lock)
+	take_global() // want
+	sync.unlock(&vault_lock)
+}
+
+reader_turns_writer :: proc(v: ^Vault) {
+	sync.shared_lock(&v.gate)
+	sync.lock(&v.gate) // want
+	sync.unlock(&v.gate)
+}
+
+early_return_keeps_the_lock :: proc(v: ^Vault, n: int) {
+	sync.lock(&v.lock) // want
+	if n == 0 {
+		return
+	}
+	v.amount += n
+	sync.unlock(&v.lock)
+}
+
+refusal_keeps_the_lock :: proc(v: ^Vault, n: int) -> bool {
+	sync.lock(&v.lock) // want
+	if v.amount < n {
+		return false
+	}
+	v.amount -= n
+	sync.unlock(&v.lock)
+	return true
+}
+
+// --- one thread and its own lock: fine ---
+
+wait_outside :: proc(v: ^Vault) {
+	sync.unlock(&v.lock)
+	consume(1)
+	sync.lock(&v.lock)
+}
+
+take_if_needed :: proc(v: ^Vault, held: bool) {
+	if !held {
+		sync.lock(&v.lock)
+	}
+	v.amount += 1
+	if !held {
+		sync.unlock(&v.lock)
+	}
+}
+
+take_again :: proc(v: ^Vault) {
+	sync.lock(&v.again)
+	v.amount += 1
+	sync.unlock(&v.again)
+}
+
+vault_unlock :: proc(v: ^Vault) {
+	sync.unlock(&v.lock)
+}
+
+@(deferred_in = vault_unlock)
+vault_guard :: proc(v: ^Vault) {
+	sync.lock(&v.lock)
+}
+
+take_or_refuse :: proc(v: ^Vault) -> bool {
+	sync.lock(&v.lock)
+	if !v.shut {
+		return true // the caller unlocks it
+	}
+	sync.unlock(&v.lock)
+	return false
+}
+
+helper_lets_go_first :: proc(v: ^Vault) {
+	sync.lock(&v.lock)
+	wait_outside(v)
+	sync.unlock(&v.lock)
+}
+
+helper_is_told :: proc(v: ^Vault) {
+	sync.lock(&v.lock)
+	take_if_needed(v, true)
+	sync.unlock(&v.lock)
+}
+
+recursive_lock :: proc(v: ^Vault) {
+	sync.lock(&v.again)
+	take_again(v)
+	sync.unlock(&v.again)
+}
+
+another_lock :: proc(v: ^Vault, w: ^Vault) {
+	sync.lock(&v.lock)
+	deposit(w, 1)
+	deposit(v.inner, 1)
+	take_global()
+	sync.unlock(&v.lock)
+	deposit(v, 1)
+}
+
+guard_has_ended :: proc(v: ^Vault) {
+	if sync.guard(&v.lock) {
+		v.amount = 1
+	}
+	{
+		sync.guard(&v.lock)
+		v.amount = 2
+	}
+	deposit(v, 1)
+}
+
+guard_in_a_loop :: proc(v: ^Vault) {
+	for i in 0 ..< 3 {
+		sync.guard(&v.lock)
+		v.amount += i
+		if v.amount > 5 {
+			continue
+		}
+		v.amount += 1
+	}
+	for i in 0 ..< 3 {
+		vault_guard(v)
+		v.amount += i
+	}
+	deposit(v, 1)
+}
+
+down_a_chain :: proc(first: ^Vault) {
+	v := first
+	for v != nil {
+		next := v.inner
+		sync.lock(&v.lock)
+		if next != nil {
+			sync.lock(&next.lock)
+		}
+		old := v
+		v = next
+		sync.unlock(&old.lock)
+	}
+}
+
+unlocked_by_another_name :: proc(v: ^Vault) {
+	m := &v.lock
+	sync.lock(&v.lock)
+	sync.unlock(m)
+	deposit(v, 1)
+}
+
+helpers_in_pairs :: proc(v: ^Vault) {
+	lock_by_pointer(&v.lock)
+	v.amount = 1
+	vault_unlock(v)
+	deposit(v, 1)
+}
+
+readers_may_meet :: proc(v: ^Vault) -> int {
+	sync.shared_lock(&v.gate)
+	defer sync.shared_unlock(&v.gate)
+	sync.shared_lock(&v.gate)
+	defer sync.shared_unlock(&v.gate)
+	return v.amount
+}
+
+every_way_out_unlocks :: proc(v: ^Vault, n: int) -> bool {
+	sync.lock(&v.lock)
+	if n == 0 {
+		sync.unlock(&v.lock)
+		return false
+	}
+	if take_or_refuse(v.inner) {
+		vault_unlock(v.inner)
+	}
+	sync.unlock(&v.lock)
+	return true
+}
+
+thread_takes_it_later :: proc(v: ^Vault) {
+	sync.lock(&v.lock)
+	t := thread.create_and_start_with_poly_data(v, proc(v: ^Vault) {deposit(v, 1)})
+	sync.unlock(&v.lock)
+	thread.join(t)
+	thread.destroy(t)
+}
+
+// Only the second turn writes what the thread writes.
+points_there_from_the_last_turn :: proc() {
+	theirs: int
+	p: ^int
+	t := thread.create_and_start_with_poly_data(&theirs, proc(n: ^int) {n^ += 1}) // want
+	for _ in 0 ..< 2 {
+		if p != nil {
+			p^ += 1 // want
+		}
+		p = &theirs
+	}
+	thread.join(t)
+	thread.destroy(t)
+}

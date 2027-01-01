@@ -11,8 +11,15 @@ stale: a pointer or slice used after its memory moved or was reused.
 - A loop that changes the list it walks. See stale_loop.odin.
 - A list and a pointer into it given to one call. See stale_handed.odin.
 
-Not seen: other changes made by a called procedure, the same container under a second name, and pointers kept inside
-structs or arrays, apart from memory of an arena.
+- A change made by a called procedure, and a pointer into a list that one returns, if it is of the same package. See
+  call_effects.odin and stale_returned.odin.
+
+- A pointer or arena memory kept in an element of a list or map. See stale_points.odin and stale_inside.odin.
+- Arena memory that a procedure leaves with its caller. See stale_kept.odin, stale_result.odin and stale_default.odin.
+- The address of a local variable that outlives its procedure. See stale_local.odin and stale_thread.odin.
+- One buffer written on every turn of a loop, with views of it kept. See stale_one_buffer.odin.
+
+Not seen: most containers under a second name, and what a procedure of another package does to its arguments.
 */
 package odin_lint
 
@@ -33,31 +40,41 @@ Stale_Kind :: enum int {
 	Borrow_Last, // the same, at the last element
 	Held, // memory of the region `other`, allocated at `at`
 	Moved, // `other` changed at `at`
+	Default, // memory from `context.allocator`, allocated at `at`. Kept under the place with "#default"
 	Released, // memory of the region `other`, released at `at`
+	Frame, // shows the local variable `other` since `at`. Kept under the place with "#frame" added
 }
 
 // `from` of a Moved fact that was an Element: writing to the variable writes to the old memory.
 @(private = "file")
 WAS_ELEMENT :: -1
 
+// What the runs over the procedures of a file leave behind.
+Stale_Run :: struct {
+	noted: [dynamic]Handed,
+	lent:  ^Lent, // only while finding out what one procedure leaves with its caller
+}
+
 rule_stale :: proc(c: ^Check) {
-	noted: [dynamic]Handed
+	run: Stale_Run
 	for p in c.procs {
 		if !is_inactive(c, p.lit) {
-			run_stale(c, p.lit, nil, &noted)
+			run_stale(c, p.lit, nil, &run)
+			one_buffer(c, p.lit)
 		}
 	}
-	report_handed(c, &noted)
+	report_handed(c, &run)
+	stale_thread(c)
 }
 
 // Runs one procedure that starts with the facts `start`.
-run_stale :: proc(c: ^Check, lit: ^ast.Proc_Lit, start: map[Place]Fact, noted: ^[dynamic]Handed) {
+run_stale :: proc(c: ^Check, lit: ^ast.Proc_Lit, start: map[Place]Fact, run: ^Stale_Run) {
 	f := Flow {
 		c         = c,
 		on_event  = stale_event,
 		lit       = lit,
 		own_calls = true,
-		user      = noted,
+		user      = run,
 	}
 	for place, fact in start {
 		f.state.facts[place] = fact
@@ -79,13 +96,23 @@ stale_event :: proc(f: ^Flow, e: Event) {
 		stale_call(f, e.call)
 		if !is_memory_call(f.c, e.call) {
 			note_handed(f, e.call)
+			stale_by_call(f, e.call)
 			loop_list_passed(f, e.call)
+			through := frames_through(f, e.call)
 			forget_reachable(f, e.call)
+			kept_by_call(f, e.call)
+			frames_by_call(f, e.call, through)
 		}
 	case .Return:
+		note_returned(f, e.results)
+		note_temp_result(f, e.results)
 		region_return(f, e.results)
+		temp_result(f, e)
+		default_result(f, e)
 	case .Exit:
 		region_exit(f)
+		note_kept(f)
+		frames_at_exit(f)
 	case .Loop:
 		loop_starts(f, e.loop)
 	case .Again:
@@ -97,6 +124,10 @@ stale_event :: proc(f: ^Flow, e: Event) {
 
 @(private = "file")
 stale_read :: proc(f: ^Flow, e: Event) {
+	if e.use == .Index {
+		inside_read(f, e)
+		points_read(f, e)
+	}
 	fact, ok := f.state.facts[e.place]
 	if !ok || e.use == .Release {
 		return
@@ -170,6 +201,9 @@ cause_text :: proc(c: ^Check, at: int) -> string {
 
 @(private = "file")
 stale_write :: proc(f: ^Flow, e: Event) {
+	inside_written(f, e)
+	points_written(f, e)
+	frame_written(f, e)
 	if !e.has_place {
 		map_insert_at(f, e.node)
 		if index, is_index := ast.unparen_expr(e.node).derived.(^ast.Index_Expr); is_index && !e.several {
@@ -186,11 +220,19 @@ stale_write :: proc(f: ^Flow, e: Event) {
 	if e.ranged {
 		if e.by_ref {
 			bind_reference(f, e)
+		} else {
+			inside_walked(f, e)
+			pieces_walked(f, e)
 		}
+		points_walked(f, e)
 		return
 	}
 	if e.rhs == nil {
 		return
+	}
+	points_in_literal(f, e)
+	if e.result == 0 {
+		default_written(f, e.place, e.rhs)
 	}
 	if has_capacity(f.c, e.rhs) && e.result == 0 {
 		set_reserved(f, e.place, e.rhs.pos.offset)
@@ -200,6 +242,11 @@ stale_write :: proc(f: ^Flow, e: Event) {
 		f.state.facts[e.place] = fact
 	} else if e.result == 0 {
 		region_write(f, e)
+		pieces_written(f, e)
+		if text, in_list := text_borrow(f, e.rhs); in_list && e.place not_in f.state.facts {
+			text.from = e.node.pos.offset
+			f.state.facts[e.place] = text
+		}
 	}
 }
 
@@ -210,6 +257,9 @@ value_fact :: proc(f: ^Flow, e: Event) -> (fact: Fact, ok: bool) {
 	type := type_of(f.c, e.node)
 	if call, is_call := rhs.derived.(^ast.Call_Expr); is_call {
 		if fact, ok = entry_borrow(f, call, e.result); ok {
+			return
+		}
+		if fact, ok = returned_borrow(f, call, e.result); ok {
 			return
 		}
 	}
@@ -386,22 +436,31 @@ map_insert_at :: proc(f: ^Flow, target: ^ast.Expr) {
 @(private = "file")
 stale_call :: proc(f: ^Flow, call: ^ast.Call_Expr) {
 	callee, ok := callee_of(f.c, call)
-	if !ok || release_call(f, callee, call) || callee.pkg != "runtime" || len(call.args) == 0 {
+	if !ok || release_call(f, callee, call) || len(call.args) == 0 {
+		return
+	}
+	if callee.pkg != "runtime" {
+		builder_call(f, callee, call)
 		return
 	}
 	released_builtin(f, call)
+	wrong_allocator(f, callee, call)
 	place, found := argument_place(f.c, call.args[0])
 	if !found {
 		return
 	}
 	loop_list_changed(f, call, callee.called, place)
+	frame_builtin(f, call, callee.called, place)
 	switch callee.called {
 	case "append", "append_elems", "append_string", "assign_at", "inject_at":
 		for arg in call.args[1:] {
+			note_other(f, place, arg, arg.pos.offset)
 			keep_inside(f, place, arg, arg.pos.offset)
+			points_appended(f, place, arg)
 		}
 	case "clear", "delete":
-		delete_key(&f.state.facts, inside_key(place))
+		forget_inside(f, place)
+		points_forgotten(f, place)
 	}
 	switch callee.called {
 	case "append", "append_elems", "append_nothing", "append_string", "non_zero_append", "assign_at", "map_insert", "map_entry", "map_upsert":
@@ -418,6 +477,29 @@ stale_call :: proc(f: ^Flow, call: ^ast.Call_Expr) {
 	case "reserve", "non_zero_reserve":
 		move(f, call, place, false)
 		set_reserved(f, place, call.pos.offset)
+	}
+}
+
+// What the called procedure moves or releases.
+@(private = "file")
+stale_by_call :: proc(f: ^Flow, call: ^ast.Call_Expr) {
+	effects, callee, known := call_effects(f.c, call)
+	if !known {
+		return
+	}
+	for effect in effects {
+		#partial switch effect.kind {
+		case .Grows, .Shifts, .Pops:
+			place := place_at_call(f.c, call, effect, callee.entity) or_continue
+			list := container_of(place)
+			if effect.kind != .Grows || reserved_key(list) not_in f.state.facts {
+				move(f, call, list, effect.kind == .Pops)
+			}
+		case .Resets_Temp:
+			if effect.certain {
+				release_region(f, TEMP_REGION, call.pos.offset, 0)
+			}
+		}
 	}
 }
 
@@ -447,8 +529,66 @@ argument_place :: proc(c: ^Check, arg: ^ast.Expr) -> (place: Place, ok: bool) {
 	return container_of(place), true
 }
 
+// `strings.to_string(b)`, `string(list[:])` and cuts of those: text that lies in a builder or a growing list.
+text_borrow :: proc(f: ^Flow, value: ^ast.Expr) -> (fact: Fact, ok: bool) {
+	view := view_of(f.c, value) or_return
+	type := type_of(f.c, view.of)
+	place := place_of(f.c, view.of) or_return
+	if is_builder(type) || strings.has_prefix(strings.trim_prefix(type, "^"), "[dynamic]") {
+		return {kind = int(Stale_Kind.Borrow), at = value.pos.offset, other = container_of(place)},
+			true
+	}
+	return held(f, view.of)
+}
+
+// Writing to a builder can move its text, and destroying or resetting it ends the text.
+@(private = "file")
+builder_call :: proc(f: ^Flow, callee: Callee, call: ^ast.Call_Expr) {
+	if len(call.args) == 0 || !is_builder(type_of(f.c, call.args[0])) {
+		return
+	}
+	place, found := argument_place(f.c, call.args[0])
+	if !found {
+		return
+	}
+	writes :=
+		callee.pkg == "strings" &&
+		(strings.has_prefix(callee.called, "write_") || callee.called == "builder_grow")
+	ends :=
+		callee.pkg == "strings" &&
+		(callee.called == "builder_destroy" || callee.called == "builder_reset")
+	if writes || ends || (callee.pkg == "fmt" && strings.has_prefix(callee.called, "sbprint")) {
+		move(f, call, place, false)
+	}
+}
+
+// A `defer` changes the list after the returned value was taken from it.
+@(private = "file")
+move_returned :: proc(f: ^Flow, call: ^ast.Call_Expr, container: Place, last_only: bool) {
+	for result in returned_values(f.returning) {
+		fact, ok := text_borrow(f, result)
+		if !ok {
+			fact = borrow_of(f, result) or_continue
+		}
+		if is_borrow(fact) &&
+		   fact.other == container &&
+		   (!last_only || fact.kind == int(Stale_Kind.Borrow_Last)) {
+			text, cause := text_of(f.c, result), cause_text(f.c, call.pos.offset)
+			report(
+				f.c,
+				result.pos,
+				"`%s` is returned here, but it points into `%s`, which the deferred `%s` ends first",
+				text,
+				place_name(f.c, container),
+				cause,
+			)
+		}
+	}
+}
+
 @(private = "file")
 move :: proc(f: ^Flow, call: ^ast.Call_Expr, container: Place, last_only: bool) {
+	move_returned(f, call, container, last_only)
 	for _, &fact in f.state.facts {
 		hit := fact.kind == int(Stale_Kind.Borrow_Last) || (!last_only && is_borrow(fact))
 		if hit && fact.other == container {

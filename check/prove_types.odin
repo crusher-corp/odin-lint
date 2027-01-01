@@ -204,6 +204,9 @@ named_type :: proc(t: ^PTypes, type: ^PType, made_of: string) {
 @(private = "file")
 array_type :: proc(t: ^PTypes, type: ^PType, s: string) {
 	close := strings.index_byte(s, ']')
+	if close < 0 {
+		return
+	}
 	count, ok := strconv.parse_int(s[1:close])
 	if !ok {
 		index := ptype_of(t, s[1:close])
@@ -266,6 +269,9 @@ struct_type :: proc(t: ^PTypes, type: ^PType, s: string) {
 @(private = "file")
 enum_type :: proc(t: ^PTypes, type: ^PType, s: string) {
 	open := strings.index_byte(s, '{')
+	if open < 0 {
+		return
+	}
 	base := ptype_of(t, strings.trim_space(s[len("enum "):open]))
 	if base.kind != .Int {
 		return

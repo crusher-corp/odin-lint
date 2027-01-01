@@ -45,7 +45,7 @@ note_handed :: proc(f: ^Flow, call: ^ast.Call_Expr) {
 
 @(private = "file")
 note :: proc(f: ^Flow, handed: Handed) {
-	noted := (^[dynamic]Handed)(f.user)
+	noted := &(^Stale_Run)(f.user).noted
 	for other in noted {
 		if other.arg == handed.arg {
 			return
@@ -55,11 +55,11 @@ note :: proc(f: ^Flow, handed: Handed) {
 }
 
 // Runs the called procedures of all noted calls. A run can note further calls, each at most once.
-report_handed :: proc(c: ^Check, noted: ^[dynamic]Handed) {
-	for i := 0; i < len(noted); i += 1 {
-		handed := noted[i]
+report_handed :: proc(c: ^Check, run: ^Stale_Run) {
+	for i := 0; i < len(run.noted); i += 1 {
+		handed := run.noted[i]
 		before := len(c.findings)
-		run_stale(c, handed.to.lit, handed.start, noted)
+		run_stale(c, handed.to.lit, handed.start, run)
 		if len(c.findings) == before {
 			continue
 		}
@@ -126,7 +126,7 @@ proc_named :: proc(c: ^Check, name: string) -> (found: Proc, ok: bool) {
 	return found, ok && !is_inactive(c, found.lit)
 }
 
-@(private = "file")
+// The parameters of a procedure, in order. One without a name has the entity -1.
 param_places :: proc(c: ^Check, lit: ^ast.Proc_Lit) -> []Place {
 	places: [dynamic]Place
 	if lit.type.params == nil {

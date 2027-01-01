@@ -7,6 +7,8 @@ Part of `stale`: a loop that changes the list it walks. Odin reads the length ag
   the gap and is skipped. `#reverse` walks the other way and skips nothing. Any other index may lie ahead: not reported.
   Quiet too when the list may be filled again, as in a queue that turns round, or when a way out of the loop follows
   the removal, as in `if found {break}`.
+- A new key put in the map that the loop walks: the map may move, and the loop goes on in the old memory. Quiet for the
+  loop's own key, for a key that the loop asked for with `in`, and when a way out of the loop follows.
 - A loop over a slice of the list, `for x in list[:]`, goes on in the old memory after the list changed.
 */
 package odin_lint
@@ -34,6 +36,7 @@ loop_starts :: proc(f: ^Flow, loop: ^ast.Range_Stmt) {
 		f.state.facts[loop_key(loop)] = fact
 		return
 	}
+	map_grows(f.c, loop)
 	if loop.reverse {
 		return
 	}
@@ -185,7 +188,6 @@ loop_goes_on :: proc(f: ^Flow, loop: ^ast.Range_Stmt) {
 }
 
 // Whether anything in a loop's body behind the offset `after` can leave the loop. One that only leaves a loop or switch inside it counts too.
-@(private = "file")
 can_leave :: proc(c: ^Check, body: ^ast.Stmt, after: int) -> bool {
 	Search :: struct {
 		c:     ^Check,
@@ -219,4 +221,72 @@ can_leave :: proc(c: ^Check, body: ^ast.Stmt, after: int) -> bool {
 	v := ast.Visitor{visit, &search}
 	ast.walk(&v, body)
 	return search.found
+}
+
+// `m[key] = value` in `for k, v in m`.
+@(private = "file")
+map_grows :: proc(c: ^Check, loop: ^ast.Range_Stmt) {
+	Search :: struct {
+		c:    ^Check,
+		loop: ^ast.Range_Stmt,
+		over: Place,
+	}
+	visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+		if node == nil {
+			return nil
+		}
+		s := (^Search)(v.data)
+		#partial switch n in node.derived {
+		case ^ast.Proc_Lit:
+			return nil
+		case ^ast.Assign_Stmt:
+			for target in n.lhs {
+				if index, ok := ast.unparen_expr(target).derived.(^ast.Index_Expr); ok {
+					map_put(s.c, s.loop, s.over, index.expr, index.index)
+				}
+			}
+		case ^ast.Call_Expr:
+			callee := callee_of(s.c, n) or_break
+			switch callee.called {
+			case "map_insert", "map_upsert", "map_entry":
+				if callee.pkg == "runtime" && len(n.args) >= 2 {
+					map_put(s.c, s.loop, s.over, n.args[0], n.args[1])
+				}
+			}
+		}
+		return v
+	}
+	if !strings.has_prefix(strings.trim_prefix(type_of(c, loop.expr), "^"), "map[") {
+		return
+	}
+	over, ok := argument_place(c, loop.expr)
+	if !ok {
+		return
+	}
+	search := Search{c, loop, over}
+	v := ast.Visitor{visit, &search}
+	ast.walk(&v, loop.body)
+}
+
+@(private = "file")
+map_put :: proc(c: ^Check, loop: ^ast.Range_Stmt, over: Place, target, key: ^ast.Expr) {
+	place, ok := argument_place(c, target)
+	if !ok || place != over || can_leave(c, loop.body, target.pos.offset) {
+		return
+	}
+	written := text_of(c, key)
+	if len(loop.vals) > 0 && loop.vals[0] != nil && written == text_of(c, loop.vals[0]) {
+		return
+	}
+	asked := strings.concatenate({written, " in ", text_of(c, loop.expr)}, context.temp_allocator)
+	if strings.contains(text_of(c, loop.body), asked) {
+		return
+	}
+	report(
+		c,
+		target.pos,
+		"a new key in `%s` may move the map while the loop on line %d walks it, in the old memory: gather the new keys and put them in after the loop",
+		text_of(c, loop.expr),
+		loop.pos.line,
+	)
 }

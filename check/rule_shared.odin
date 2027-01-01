@@ -11,6 +11,9 @@ other: a semaphore, channel, event, barrier or atomic that one side sets after i
 before its own. Several threads running one procedure are checked against each other for `x += 1` and `append` only.
 One piece of data is reported once for each thread procedure.
 
+Two more mistakes with locks have their own files: a mutex taken twice, or kept on one way out (lock_twice.odin), and
+two mutexes taken in both orders (lock_order.odin).
+
 Not seen, and so silent:
   - threads and accesses in other files, and code that neither starts nor joins the thread
   - elements reached by an index, and pointers kept in data the thread was handed unless the starter stored them
@@ -190,6 +193,7 @@ SHARED_OPEN :: 1
 SHARED_CLOSED :: 2
 
 rule_shared :: proc(c: ^Check) {
+	lock_twice(c)
 	anchor := shared_anchor(c)
 	if anchor < 0 {
 		return
@@ -666,7 +670,7 @@ shared_walk_thread :: proc(s: ^Shared_Flow, window: ^Shared_Window) -> ^Shared_W
 }
 
 shared_flow :: proc(walk: ^Shared_Walk, lit: ^ast.Proc_Lit) -> Shared_Flow {
-	return {flow = {c = walk.file.c, on_event = shared_event, lit = lit}, walk = walk}
+	return {flow = {c = walk.file.c, on_event = shared_event, lit = lit, learns = true}, walk = walk}
 }
 
 shared_copy_points :: proc(points: map[Place]Shared_Target) -> map[Place]Shared_Target {
@@ -695,7 +699,7 @@ shared_event :: proc(f: ^Flow, e: Event) {
 		if len(s.walk.stack) > 1 {
 			append(&s.exits, leave(f, 0))
 		}
-	case .Address, .Exit, .Branch, .Loop, .Again:
+	case .Address, .Exit, .Branch, .Loop, .Again, .Undo:
 	}
 }
 
@@ -955,7 +959,7 @@ shared_call :: proc(s: ^Shared_Flow, call: ^ast.Call_Expr) {
 		}
 		return
 	}
-	e := entity(s.c, callee.entity)
+	e := &s.c.sem.entities[callee.entity]
 	lit := shared_lit_called(s.walk.file, call) or_else nil
 	switch {
 	case shared_is_atomic(callee.name) && (e.kind == .Builtin || callee.pkg == "sync"):

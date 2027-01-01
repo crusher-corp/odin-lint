@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measures which tool first catches each bug in tests/bugs, and compares it with
+# Measures which tool first catches each bug in tests/bugs and tests/hard, and compares it with
 # the "// caught:" line at the top of the file. Any difference fails, better or
 # worse, so the recorded score is always the true one. The tool's output must also
 # hold the "// says:" text, so a catch for some other reason does not count.
@@ -18,6 +18,7 @@
 #
 # --check-only stops after lint and builds nothing.
 set -euo pipefail
+shopt -s nullglob
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 export ODIN="${ODIN:-odin}"
@@ -106,10 +107,14 @@ export -f built overflows linted tier one
 
 printf '%-7s %-7s\n' got want
 if [ $# -gt 0 ]; then
-	cases=("${@/%/.odin}")
-	cases=("${cases[@]/#/$repo/tests/bugs/}")
+	cases=()
+	for name in "$@"; do
+		found=("$repo"/tests/{bugs,hard}/"$name".odi[n])
+		[ ${#found[@]} -gt 0 ] || { echo "no such case: $name" >&2; exit 2; }
+		cases+=("${found[@]}")
+	done
 else
-	cases=("$repo"/tests/bugs/*.odin)
+	cases=("$repo"/tests/{bugs,hard}/*.odin)
 fi
 printf '%s\n' "${cases[@]}" | xargs -P 4 -I{} bash -c 'one {}' | sort | tee "$work/result"
 ! grep -q WRONG "$work/result"

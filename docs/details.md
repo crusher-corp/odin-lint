@@ -4,18 +4,51 @@ How each part works, what it was measured on and what it misses. Start with the 
 
 ## Score
 
-The first tool that notices each of the 22 bugs in `tests/bugs/`:
+The first tool that notices each bug in `tests/bugs/` (22 simple ones) and `tests/hard/` (30 harder ones):
 
-| Tool | When | Bugs |
+| Tool | When | Simple | Hard |
+|---|---|---|---|
+| `check` | every edit | 3 | 0 |
+| `vet` | every edit | 4 | 2 |
+| `lint` | every edit | 11 | 25 |
+| `run`: the program stops by itself | when a test reaches the bug | 2 | 0 |
+| `checked`: `checked.sh` | when a test run through it reaches the bug | 2 | 3 |
+
+All five that only `checked` notices are about numbers that overflow or do not fit. `tests/bugs.sh` measures this table,
+and `tests/rust.sh` does the same for the Rust twins of the hard ones:
+
+| In Rust | Hard ones |
+|---|---|
+| the compiler refuses it | 21 |
+| it cannot be written | 2 |
+| a debug build stops when it runs | 5 |
+| it hangs: a lock taken twice | 1 |
+| nothing notices: a length cut short by a cast | 1 |
+
+### How new bugs fare
+
+The rules were improved until they caught the programs above, so the table says little about other bugs. Two more sets of
+24 programs each were measured before anything was changed for them:
+
+| Set | Caught at first | Caught after the rules were improved for it |
 |---|---|---|
-| `check` | every edit | 3 |
-| `vet` | every edit | 4 |
-| `lint` | every edit | 11 |
-| `run`: the program stops by itself | when a test reaches the bug | 2: `index_out_of_range`, `wrong_union_variant` |
-| `checked`: `checked.sh` | when a test run through it reaches the bug | 2: `integer_overflow`, `narrowing_cast` |
+| 1 | 12 of 24 | 23 |
+| 2, harder | 5 of 24 | 22 |
 
-So 18 of 22 are stopped at the edit, and the other 4 when a test reaches them. These are the simplest form of each bug; a harder
-form can get past.
+The first number is the one to expect for a new form of a bug. Of set 2, Rust's compiler refuses 13, and 3 more cannot be
+written in Rust. All of these programs were written by the model that wrote the
+rules, which makes them less of a surprise than bugs made by others.
+
+So the rules also ran on real fixes from Odin's own repository, on the code before and after each fix. What counts is a
+report that goes away with the fix.
+
+| Fixes | Compile today | With such a report |
+|---|---|---|
+| 31 that the rules were improved on | about 22 | 10, and 2 before the rules were improved |
+| 40 others, picked by hash and not looked at | 27 | 2 |
+
+Of those 27, one fixed a memory bug, and it is among the 2. In the other, four dropped errors went away with a fix for
+something else. The rest are mistakes in logic or maths.
 
 ## The checker
 
@@ -24,12 +57,15 @@ names and types from the compiler.
 
 - `freed`: memory used, freed again or returned after `free` or `delete`.
 - `stale`: a pointer or slice used after an `append`, an insert or a delete may have moved
-  what it points to, or memory of an arena used after the arena was reset or destroyed. Also a loop that changes the
+  what it points to, or memory of an arena used after the arena was reset or destroyed. Also the address of a local
+  variable that outlives its procedure, and a loop that changes the
   list it walks, see [Loops that change their list](#loops-that-change-their-list).
 - `shared`: data that a thread and other code both touch without a lock, an atomic or a join
-  between them.
+  between them. Also a mutex that is taken twice, and two that are taken in both orders.
 - `leak`: memory from the default allocator that some way out of the procedure neither frees nor
-  hands on.
+  hands on. Also a list deleted without the memory in it, and a field that its destroy procedure forgets.
+- `values`: a value that is certainly wrong where it is used: read before it was set, an index past the end, the -1 of a
+  search used as an index, a length out of a packet that nobody checked.
 - `ignored`: an error or ok flag that a statement drops, or an error dropped with `_` and no
   comment saying why.
 - `nil`: a pointer followed before anything looked at it, when it came from a procedure with a
@@ -38,13 +74,15 @@ names and types from the compiler.
 - `must`: a file, socket, thread or anything else with an opener that is still open when nobody can close it any more,
   see [Must close](#must-close).
 
-`leak` stays silent where it cannot be sure: memory kept in fields or elements, a free under a
+`leak` stays silent where it cannot be sure: most memory kept in fields or elements, a free under a
 condition, procedures that may run with another `context.allocator`, and `main`. An allocator set
 by another package is not seen, so code meant for an arena can be reported.
-`freed` and `stale` do not look inside called procedures, so they miss a pointer that a call
-made stale. One case is covered: a call such as `hit(&world, &world.items[i])`, which hands over a list and a pointer
-into it. If `hit` is in the same file, changes the list and then uses the pointer, the call is reported.
-Every rule but `needs` and `must` sees one file at a time.
+It can also be wrong where two conditions always go together and it does not know that.
+
+`freed`, `stale`, `leak`, `nil` and `values` look into the procedures a call reaches, as long as they are in the same
+package. So they know that `kill_boss(&level)` frees `level.boss`, or that `spawn(&world)` may move `world.items`. What a
+procedure of another package does to its arguments is mostly unknown, and then they stay silent. `shared` follows threads within one
+file, and the order of locks through the package.
 
 ### Loops that change their list
 
@@ -66,10 +104,8 @@ that holds it. When the arena is reset, freed or destroyed, all of that is stale
 memory that is returned although a `defer` destroys the arena. `context.temp_allocator` is an arena like any other, and
 `context.allocator = x` holds until the end of its block.
 
-An arena is known by the variable or field it is kept in. Not seen: a reset inside a called procedure, and memory
-that a called procedure took from an arena on its own.
-On 2026-12-31 the rule read about 240 packages, Odin's own and private ones, and reported nothing new in them. So it is
-quiet, but only the planted cases show what it catches.
+An arena is known by the variable or field it is kept in. A reset inside a called procedure counts, and so does arena memory
+that one leaves with its caller, if the procedure is of the same package.
 
 ### Must close
 
@@ -154,8 +190,9 @@ What nobody looks into is not reported here unless it is named: code behind a fi
 `// never: blocking, memory, callbacks, foreign`. A procedure can have both comments. A second `never:` line adds to the
 first. To accept a line, put `// lint:ignore needs: reason` above it, as for `// needs:`.
 
-`nil` was measured on 137 real packages (2026-12-22) and reported one line, in a test, where the pointer
-cannot be nil. So it is quiet, but only the planted cases show what it catches.
+On 2027-01-01 the rules above, without `values`, read about 330 real packages, Odin's own and private ones. Compared with
+the version before, they report about 100 more lines, most of them leaks. Those in Odin's own packages are in `net`,
+`encoding/base64`, `text/regex`, `odin/parser` and `thread`.
 A rule for narrowing casts was written and left out (2026-12-22): it found its planted cases, but
 289,000 lines of real code gave 150 findings, and two random samples, 25 and 12, held no bug.
 

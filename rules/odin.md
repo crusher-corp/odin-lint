@@ -9,7 +9,8 @@ The edit gate already reports what the compiler can prove: stack pointers that
 escape, reads before a store, pointers that are always nil, unused and shadowed
 names, plain reads of atomics, missing switch cases. odin-lint adds the plain forms
 of use after free, double free, stale pointers, leaks, data races, dropped
-errors, pointers followed without a nil check, and arena memory used after a reset.
+errors, pointers followed without a nil check, arena memory used after a reset, and
+values that are wrong where they are used, also through calls within a package.
 A `// needs: files, clock` or `// needs: nothing` comment limits what a procedure and
 all it calls may touch; `// never: blocking, memory` forbids just those. When one is
 reported, hand the value in; do not change the comment unless the task asks for it.

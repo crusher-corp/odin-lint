@@ -13,6 +13,7 @@ RULES := [?]Rule {
 	{"leak", rule_leak},
 	{"ignored", rule_ignored},
 	{"nil", rule_nil},
+	{"values", rule_values},
 	{"needs", rule_needs},
 	{"must", rule_must},
 }

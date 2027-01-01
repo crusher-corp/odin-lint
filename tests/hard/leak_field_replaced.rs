@@ -1,0 +1,2 @@
+// caught: never
+// cannot happen

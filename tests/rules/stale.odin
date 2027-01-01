@@ -102,7 +102,7 @@ map_deleted :: proc(m: map[string]int) {
 
 map_loop :: proc(m: ^map[string]int) {
 	for _, &v in m {
-		m["new"] = 1
+		m["new"] = 1 // want
 		use(&v) // want
 	}
 }
@@ -825,4 +825,148 @@ ok_queue_refilled_by_call :: proc(queue: ^[dynamic]int) {
 
 put_back :: proc(queue: ^[dynamic]int, x: int) {
 	append(queue, x)
+}
+
+// --- what a called procedure moves, releases or returns ---
+
+Foe :: struct {
+	id, hp: int,
+}
+
+Arena_World :: struct {
+	foes:  [dynamic]Foe,
+	names: map[int]Foe,
+	count: int,
+	fixed: [8]Foe,
+}
+
+add_foe :: proc(w: ^Arena_World) {
+	append(&w.foes, Foe{})
+}
+
+add_foe_twice_removed :: proc(w: ^Arena_World, on: bool) {
+	if on {
+		add_foe(w)
+	}
+}
+
+count_up :: proc(w: ^Arena_World) {
+	w.count += 1
+}
+
+name_foe :: proc(w: ^Arena_World, id: int) {
+	w.names[id] = {}
+}
+
+pop_foe :: proc(list: ^[dynamic]Foe) {
+	pop(list)
+}
+
+temp_end :: proc() {
+	free_all(context.temp_allocator)
+}
+
+temp_end_sometimes :: proc(on: bool) {
+	if on {
+		free_all(context.temp_allocator)
+	}
+}
+
+find_foe :: proc(w: ^Arena_World, id: int) -> (foe: ^Foe, ok: bool) {
+	for &f in w.foes {
+		if f.id == id {
+			return &f, true
+		}
+	}
+	return nil, false
+}
+
+find_fixed :: proc(w: ^Arena_World, id: int) -> ^Foe {
+	return &w.fixed[id]
+}
+
+foe_copy :: proc(w: ^Arena_World, id: int) -> ^Foe {
+	return new_clone(w.foes[id])
+}
+
+grown_by_call :: proc(w: ^Arena_World) {
+	foe := &w.foes[0]
+	add_foe(w)
+	foe.hp = 1 // want
+}
+
+grown_two_calls_down :: proc(w: ^Arena_World) {
+	foe := &w.foes[0]
+	add_foe_twice_removed(w, true)
+	foe.hp = 1 // want
+}
+
+map_grown_by_call :: proc(w: ^Arena_World) {
+	foe := &w.names[0]
+	name_foe(w, 3)
+	foe.hp = 1 // want
+}
+
+temp_released_by_call :: proc() -> int {
+	list := make([]int, 4, context.temp_allocator)
+	temp_end()
+	return list[0] // want
+}
+
+found_then_grown :: proc(w: ^Arena_World) {
+	foe, ok := find_foe(w, 3)
+	append(&w.foes, Foe{})
+	if ok {
+		foe.hp = 1 // want
+	}
+}
+
+// Not bugs.
+
+other_call :: proc(w: ^Arena_World) {
+	foe := &w.foes[0]
+	count_up(w)
+	foe.hp = 1
+}
+
+other_list :: proc(w, v: ^Arena_World) {
+	foe := &w.foes[0]
+	add_foe(v)
+	name_foe(w, 1)
+	foe.hp = 1
+}
+
+room_kept :: proc(w: ^Arena_World) {
+	reserve(&w.foes, len(w.foes) + 1)
+	foe := &w.foes[0]
+	add_foe(w)
+	foe.hp = 1
+}
+
+popped_by_call :: proc(w: ^Arena_World) {
+	foe := &w.foes[0]
+	pop_foe(&w.foes)
+	foe.hp = 1
+}
+
+temp_perhaps_released :: proc() -> int {
+	list := make([]int, 4, context.temp_allocator)
+	temp_end_sometimes(false)
+	return list[0]
+}
+
+taken_again :: proc(w: ^Arena_World) {
+	foe := find_foe(w, 3) or_else nil
+	add_foe(w)
+	foe = find_foe(w, 3) or_else nil
+	foe.hp = 1
+}
+
+found_elsewhere :: proc(w: ^Arena_World) {
+	fixed := find_fixed(w, 3)
+	copied := foe_copy(w, 3)
+	add_foe(w)
+	fixed.hp = 1
+	copied.hp = 1
+	free(copied)
 }
