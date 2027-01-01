@@ -175,6 +175,29 @@ class Maker:
         high = low + 2 if callee == "shift_often" else r.randint(low + 1, 4)
         self.put(f"{callee}({r.choice(arrays)}[{low}:{high}], {self.expr('int', 1)})")
 
+    def shelf(self):
+        """A slice in something bigger, a name for it or for the array beside it, and what writes through such a name."""
+        r = self.rng
+        shelves = self.known("Shelf", True)
+        slices = self.known("[]int")
+        what = r.random()
+        if not shelves or what < 0.2:
+            if slices:
+                name = self.name("v")
+                self.put(f"{name} := Shelf{{left = {r.choice(slices)}}}")
+                self.put(f"_ = {name}")
+                self.scopes[-1].append((name, "Shelf", True))
+        elif what < 0.6:
+            name = self.name("v")
+            type, field = r.choice([("^[]int", "left"), ("^[4]int", "cells")])
+            self.put(f"{name} := &{r.choice(shelves)}.{field}")
+            self.put(f"_ = {name}^")
+            self.scopes[-1].append((name, type, True))
+        elif what < 0.8:
+            self.put(f"set_ends(&{r.choice(shelves)}, {self.expr('int', 1)})")
+        else:
+            self.put(f"set_all(&{r.choice(shelves)}.cells, {self.expr('int', 1)})")
+
     def leave(self):
         """A way out of a block in the middle of a sum."""
         r = self.rng
@@ -206,6 +229,7 @@ class Maker:
                 places += [f"{n}[{self.index()}]" for n in self.known(elem, elem[1] == "4")]
             places += [f"{n}^" for n in self.known("^" + type)]
         if type == "int":
+            places += [f"{n}[{self.index()}]" for t in ("^[]int", "^[4]int") for n in self.known(t)]
             places += self.parts("int")
         return r.choice(places) if places else None
 
@@ -216,6 +240,7 @@ class Maker:
         if type == "Pair":
             return pairs + [f"{n}^" for n in pointers]
         cells = [f"{n}.cells[{at}]" for n in self.known("Nest", True) for at in range(4)]
+        cells += [f"{n}.{at}" for n in self.known("Shelf", True) for at in ("left[0]", "left[1]", "cells[0]", "cells[3]")]
         return [f"{n}.{f}" for n in self.known("Pair", True) + pairs + pointers for f in "xy"] + cells
 
     def lend(self):
@@ -321,7 +346,9 @@ class Maker:
     def statement(self):
         r = self.rng
         kind = r.random()
-        if r.random() < 0.2:
+        if r.random() < 0.15 and self.known("Shelf", True):
+            self.shelf()
+        elif r.random() < 0.2:
             r.choice([self.lend, self.lend, self.lend_part, self.lend_part, self.checked, self.leave, self.leave])()
         elif self.depth > 3 or kind < 0.35:
             self.declare() if r.random() < 0.6 else self.assign()
@@ -364,7 +391,7 @@ class Maker:
         r = self.rng
         name = self.name("at")
         self.loops += 1
-        over = [(n, t[-t[::-1].index("]"):]) for s in self.scopes for (n, t, w) in s if t[0] == "[" and w]
+        over = [(n, t[-t[::-1].index("]"):]) for s in self.scopes for (n, t, w) in s if t.lstrip("^")[0] == "[" and w]
         over += [(f"{n}.list", "Pair") for n in self.known("Nest", True)]
         if over and r.random() < 0.5:
             array, type = r.choice(over)
@@ -395,6 +422,11 @@ class Maker:
             self.put(f"nest := Nest{{list = {{{{{self.expr('int', 1)}, 2}}, {{3, 4}}, {{5, 6}}}}}}")
             self.put("_ = nest")
             self.scopes[0].append(("nest", "Nest", True))
+        if self.number % 3 == 0:
+            self.put(f"row := [4]int{{1, 2, 3, {self.expr('int', 1)}}}")
+            self.put(f"shelf := Shelf{{left = row[{self.rng.randrange(3)}:]}}")
+            self.put("_ = shelf")
+            self.scopes[0] += [("row", "[4]int", True), ("shelf", "Shelf", True)]
         for _ in range(self.rng.randint(1, 4) if self.noting else self.rng.randint(3, 9)):
             self.statement()
             if self.noting and self.rng.random() < 0.4:
@@ -421,6 +453,26 @@ Nest :: struct {
 	inner: Pair,
 	list:  [3]Pair,
 	cells: [4]int,
+}
+
+Shelf :: struct {
+	left:  []int,
+	cells: [4]int,
+}
+
+// wraps: made up
+set_ends :: proc(s: ^Shelf, by: int) {
+	left := &s.left
+	left[0] = by
+	left[len(left) - 1] -= by
+}
+
+// ensures: forall i in 0..<4: cells[i] == by
+set_all :: proc(cells: ^[4]int, by: int) {
+	// invariant: forall i in 0..<index: cells[i] == by
+	for &cell in cells {
+		cell = by
+	}
 }
 
 // wraps: made up
