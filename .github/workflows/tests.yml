@@ -1,0 +1,28 @@
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    # The official z3 5.5.0 build needs the glibc of 26.04.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get Odin and z3
+        run: |
+          tests/tools.sh "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools/odin" >>"$GITHUB_PATH"
+          echo "$RUNNER_TEMP/tools/z3/bin" >>"$GITHUB_PATH"
+      - name: Build
+        run: ./build.sh
+      - name: Test
+        run: tests/all.sh

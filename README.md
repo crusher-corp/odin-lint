@@ -236,7 +236,7 @@ For code without contracts, no report means that it found nothing, not that ther
 | `fuzz/` | makes up arguments for `checked.sh fuzz` |
 | `integrations/claude-code/` | the Claude Code scripts |
 | `rules/` | advice for the model |
-| `tests/` | the tests; run the scripts in it, such as `tests/bugs.sh` and, if you have Rust, `tests/rust.sh` |
+| `tests/` | the tests; `tests/all.sh` runs every suite, and each script in it, such as `tests/bugs.sh`, runs one |
 | `bench/` | the trial above |
 
 [docs/details.md](docs/details.md) has the rest: what each rule looks for, how strict mode works, the measurements and the
