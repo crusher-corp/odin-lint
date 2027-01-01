@@ -20,6 +20,7 @@ Shots :: struct {
 	list:  [dynamic]int,
 	next:  ^Shot,
 	count: int,
+	marks: [4]int,
 }
 
 // requires: 0 <= i && i < 4
@@ -147,3 +148,58 @@ grown_by_name :: proc(g: ^Shots, n: int) {
 		append(list, 1)
 	}
 } // want
+
+// What is written through the name of a slice are its elements, which another slice may hold as well.
+
+set_first :: proc(g: ^Shots) {
+	left := &g.left
+	if len(left) > 0 {
+		left[0] = 5
+	}
+}
+
+// requires: len(other) > 0 && other[0] == 1
+// ensures: result == 1
+other_slice_sees :: proc(g: ^Shots, other: []int) -> int {
+	for _ in 0 ..< 3 {
+		set_first(g)
+	}
+	return other[0] // want
+}
+
+// requires: len(other) > 0 && other[0] == 1
+// ensures: result == 1
+other_slice_sees_loop :: proc(g: ^Shots, other: []int) -> int {
+	list := &g.list
+	for _ in 0 ..< 3 {
+		if len(list) > 0 {
+			list[0] = 5
+		}
+	}
+	return other[0] // want
+}
+
+clear_all :: proc(a: ^[4]int) {
+	for &x in a {
+		x = 5
+	}
+}
+
+// requires: a[1] == 1
+// ensures: result == 1
+range_by_pointer :: proc(a: ^[4]int) -> int {
+	for _ in 0 ..< 3 {
+		clear_all(a)
+	}
+	return a[1] // want
+}
+
+// requires: a.marks[1] == 1
+// ensures: result == 1
+range_by_name :: proc(a: ^Shots) -> int {
+	marks := &a.marks
+	for &m in marks {
+		m = 5
+	}
+	return a.marks[1] // want
+}

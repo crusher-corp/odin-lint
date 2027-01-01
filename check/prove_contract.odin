@@ -153,6 +153,9 @@ read_leading :: proc(all: ^Prove, info: ^PProc, expects: ^[dynamic]Clause) {
 		if !is_expr {
 			return
 		}
+		if is_static_assert(expr.expr) {
+			continue
+		}
 		call, is_call := expr.expr.derived.(^ast.Call_Expr)
 		if !is_call || len(call.args) == 0 {
 			return

@@ -156,3 +156,25 @@ Spaced :: struct {
 spaced_push :: proc(s: ^Spaced) {
 	s.tail += 1
 } // want
+
+Packed :: struct {
+	at:    [4]u16,
+	count: int,
+}
+
+// A check by the compiler says nothing of the numbers.
+// ensures: result <= 4
+most_used :: proc(all: []Packed) -> int {
+	best := 0
+	for p in all {
+		#assert(size_of(p.at) == 8)
+		best = max(best, p.count)
+	}
+	return best // want
+}
+
+// prove
+packed_at :: proc(p: ^Packed, i: int) -> u16 {
+	#assert(len(p.at) == 4)
+	return p.at[i] // want
+}

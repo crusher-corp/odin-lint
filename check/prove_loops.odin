@@ -107,16 +107,30 @@ run_loop :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 		pass_over(p, &loop)
 	}
 	bind_values(p, &loop)
+	started, from, ways_out := p.state.pc, p.calling == nil ? 0 : len(p.calling.demands), count_ways_out(p)
 	run_stmt(p, loop.body)
 	left := pop(&p.frame.loops)
+	ways_out -= count_ways_out(p) - len(left.breaks)
 	append(&left.continues, p.state)
 	if p.refused != "" {
 		return
 	}
 	p.state = join_pstates(p, left.continues[:])
+	if p.calling != nil && len(p.inlined) == 0 && !over.dead {
+		note_turn(p, fmt.aprintf("(and %s (= %s 0))", started, turn), "first", stmt.pos.line, from)
+	}
 	if !p.state.dead {
 		run_stmt(p, loop.post)
 		next_turn(p, &loop)
+		if p.calling != nil && len(p.inlined) == 0 && ways_out == len(left.breaks) && len(left.breaks) == 0 {
+			ahead := copy_pstate(p.state)
+			goes_on := loop_condition(p, &loop)
+			note_turn(p, fmt.aprintf("(and %s (not %s))", p.state.pc, goes_on), "last", stmt.pos.line, from)
+			p.state = ahead
+			if p.refused != "" {
+				return
+			}
+		}
 		check_loop(p, &loop, "after a turn of the loop")
 	}
 	finish_countdown(p, &loop)
@@ -125,6 +139,16 @@ run_loop :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 	append(&left.breaks, p.state)
 	p.state = join_pstates(p, left.breaks[:])
 	resize(&p.names, names)
+}
+
+// How many ways the code has left that is being run, other than to its end.
+@(private = "file")
+count_ways_out :: proc(p: ^Prover) -> int {
+	count := len(p.frame.returns)
+	for loop in p.frame.loops {
+		count += len(loop.breaks) + len(loop.continues)
+	}
+	return count
 }
 
 // A number that is not in the set has no turn: it goes on to the next one.
@@ -150,6 +174,11 @@ loop_of :: proc(p: ^Prover, stmt: ^ast.Stmt) -> (loop: Turning, nodes: []^ast.No
 	p.state.vars[loop.turn] = {term = "0", type = ptype_of(p.types, "untyped integer")}
 	#partial switch n in stmt.derived {
 	case ^ast.For_Stmt:
+		// There it leaves this loop, although it stands before its body.
+		if n.init != nil && leaves_loop(n.init) || n.cond != nil && leaves_loop(n.cond) {
+			refuse_proof(p, stmt, "the prover does not know `or_break` and `or_continue` in the head of a loop")
+			return
+		}
 		run_stmt(p, n.init)
 		loop.label, loop.cond, loop.post, loop.body = n.label, n.cond, n.post, n.body
 		for node in ([]^ast.Node{n.cond, n.post, n.body}) {
@@ -158,6 +187,10 @@ loop_of :: proc(p: ^Prover, stmt: ^ast.Stmt) -> (loop: Turning, nodes: []^ast.No
 			}
 		}
 	case ^ast.Range_Stmt:
+		if n.init != nil && leaves_loop(n.init) {
+			refuse_proof(p, stmt, "the prover does not know `or_break` and `or_continue` in the head of a loop")
+			return
+		}
 		run_stmt(p, n.init)
 		loop.label, loop.body, loop.vals, loop.backwards = n.label, n.body, n.vals, n.reverse
 		range_of(p, &loop, n)
@@ -173,6 +206,10 @@ range_of :: proc(p: ^Prover, loop: ^Turning, n: ^ast.Range_Stmt) {
 		#partial switch range.op.kind {
 		case .Range_Half, .Range_Full, .Ellipsis:
 			loop.kind = .Range
+			if calls_something(range.right) && changes_something(p, range.right) {
+				refuse_proof(p, n, "`%s` is called at every turn and changes something", short_text(p, range.right))
+				return
+			}
 			type := value_type(p, loop)
 			loop.low = convert(p, val_of(p, range.left, type), type, range.left)
 			loop.high = convert(p, val_of(p, range.right, type), type, range.right)
@@ -194,14 +231,24 @@ range_of :: proc(p: ^Prover, loop: ^Turning, n: ^ast.Range_Stmt) {
 		loop.length = name_term(p, "Int", fmt.aprintf("(- %s %s)", high, low), "length")
 		return
 	}
-	loop.over = pplace_of(p, over)
+	part, named := named_place(p, over)
+	loop.over = named ? part : pplace_of(p, over)
 	if p.refused != "" {
 		return
 	}
+	through := named || loop.over.type.kind == .Pointer
 	if loop.over.type.kind == .Pointer {
 		loop.over = pointed(p, read_place(p, loop.over, over), over)
 	}
 	type := loop.over.type
+	if through && type.kind == .Slice && !type.dynamic_array {
+		// Through a pointer the length is read again at every turn, and the start is not.
+		effects := effects_in(p.all, p.c, {loop.body})
+		if may_change(&effects, loop.over) {
+			refuse_proof(p, n, "the loop goes over `%s` and may change it", short_text(p, over))
+			return
+		}
+	}
 	switch {
 	case type.kind == .Array, type.kind == .Slice && type.dynamic_array:
 		loop.kind = .Elements
@@ -215,6 +262,12 @@ range_of :: proc(p: ^Prover, loop: ^Turning, n: ^ast.Range_Stmt) {
 	case:
 		refuse_proof(p, n, "the prover does not know loops over `%s`", type.name)
 	}
+}
+
+@(private = "file")
+changes_something :: proc(p: ^Prover, e: ^ast.Expr) -> bool {
+	effects := effects_in(p.all, p.c, {e})
+	return len(effects.writes) > 0 || effects.anything || effects.unknown != ""
 }
 
 // `for kind in Kind`
@@ -732,7 +785,8 @@ guess_lengths :: proc(g: ^Guesses, loop: ^Turning) {
 			continue
 		}
 		names[name] = true
-		v := quiet_val(p, e)
+		part, named := named_place(p, e)
+		v := named ? read_place(p, part, e) : quiet_val(p, e)
 		if v.type != nil && v.type.kind == .Pointer {
 			v = read_place(p, {kind = .Heap, object = fmt.aprintf("(p_obj %s)", v.term), index = fmt.aprintf("(p_idx %s)", v.term), from = v.type.elem, type = v.type.elem}, e)
 		}

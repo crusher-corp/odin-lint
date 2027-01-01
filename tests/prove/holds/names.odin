@@ -112,3 +112,68 @@ list_of_part_stays :: proc(g: ^Shots, other: []int, n: int) {
 	}
 	assert(other[0] == 7)
 }
+
+// A loop over a part goes over the part itself.
+
+// requires: len(g.list) > 0
+// ensures: result == old(g.list[len(g.list) - 1])
+last_of_named :: proc(g: ^Shots) -> int {
+	list := &g.list
+	last := 0
+	// invariant: index == 0 || last == list[index - 1]
+	for x in list {
+		last = x
+	}
+	return last
+}
+
+// ensures: forall i in 0..<4: g.row[i] == 1
+// ensures: g.count == old(g.count)
+fill_named :: proc(g: ^Shots) {
+	row := &g.row
+	// invariant: forall i in 0..<index: row[i] == 1
+	for &m in row {
+		m = 1
+	}
+}
+
+// requires: len(g.spare.left) == 4
+// ensures: result == 4
+turns_of_named :: proc(g: ^Shots) -> int {
+	left := &g.spare.left
+	turns := 0
+	// invariant: turns == index
+	for &x in left {
+		x = 3
+		turns += 1
+	}
+	return turns
+}
+
+// What is written through the name of a slice are its elements, and nothing of what holds the slice.
+
+set_first :: proc(g: ^Shots) {
+	left := &g.spare.left
+	if len(left) > 0 {
+		left[0] = 5
+	}
+}
+
+// requires: g.count == 1
+// ensures: result == 1
+holder_stays :: proc(g: ^Shots) -> int {
+	for _ in 0 ..< 3 {
+		set_first(g)
+	}
+	return g.count
+}
+
+// requires: len(g.spare.left) == 2 && g.spare.left[1] == 7
+// ensures: g.spare.left[1] == 7
+set_in_loop :: proc(g: ^Shots) {
+	left := &g.spare.left
+	// invariant: left[1] == 7
+	for _ in 0 ..< 3 {
+		left[0] = 5
+	}
+}

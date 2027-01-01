@@ -61,7 +61,7 @@ finish_return :: proc(p: ^Prover, node: ^ast.Node, at_end := false) {
 	for v, i in vals {
 		p.state.vars[p.frame.returned[i]] = v
 	}
-	if len(p.inlined) == 0 {
+	if len(p.inlined) == 0 && p.calling == nil {
 		check_ensures(p, node, at_end)
 	}
 	append(&p.frame.returns, p.state)
@@ -151,7 +151,9 @@ run_stmt :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 			exec_list(p, n.stmts)
 		}
 	case ^ast.Expr_Stmt:
-		eval_all(p, n.expr)
+		if !is_static_assert(n.expr) {
+			eval_all(p, n.expr)
+		}
 	case ^ast.Value_Decl:
 		exec_decl(p, n)
 	case ^ast.Assign_Stmt:
@@ -161,11 +163,14 @@ run_stmt :: proc(p: ^Prover, stmt: ^ast.Stmt) {
 	case ^ast.Defer_Stmt:
 		append(&p.frame.defers, n.stmt)
 	case ^ast.If_Stmt:
-		exec_if(p, n)
+		exec_if(p, n.init, n.cond, n.body, n.else_stmt)
 	case ^ast.When_Stmt:
-		// The branch that is not taken is inactive.
-		run_stmt(p, n.body)
-		run_stmt(p, n.else_stmt)
+		if has_every_branch(p.c, n) {
+			exec_if(p, nil, n.cond, n.body, n.else_stmt)
+		} else {
+			run_when(p, n.body)
+			run_when(p, n.else_stmt)
+		}
 	case ^ast.Switch_Stmt:
 		exec_switch(p, n)
 	case ^ast.For_Stmt, ^ast.Range_Stmt:
@@ -466,21 +471,40 @@ return_failure :: proc(p: ^Prover, v: Val, node: ^ast.Node) {
 	finish_return(p, node)
 }
 
+// A branch of a `when`. The one that is not taken is inactive. It is no scope: what it defers waits for the end of what the
+// `when` stands in.
 @(private = "file")
-exec_if :: proc(p: ^Prover, n: ^ast.If_Stmt) {
+run_when :: proc(p: ^Prover, branch: ^ast.Stmt) {
+	if branch == nil || is_inactive(p.c, branch) {
+		return
+	}
+	block, is_block := branch.derived.(^ast.Block_Stmt)
+	if !is_block {
+		run_stmt(p, branch)
+		return
+	}
+	for stmt in block.stmts {
+		run_stmt(p, stmt)
+	}
+}
+
+@(private = "file")
+exec_if :: proc(p: ^Prover, init: ^ast.Stmt, condition: ^ast.Expr, body, else_stmt: ^ast.Stmt) {
 	names := len(p.names)
-	run_stmt(p, n.init)
-	cond := val_of(p, n.cond)
+	run_stmt(p, init)
+	cond := val_of(p, condition)
 	if p.refused != "" || p.state.dead {
 		return
 	}
 	other := copy_pstate(p.state)
 	narrow(p, cond.term)
-	run_stmt(p, n.body)
+	note_branch(p, cond.term, "when the condition on line %d holds", condition.pos.line)
+	run_stmt(p, body)
 	done := p.state
 	p.state = other
 	narrow(p, negated(cond.term))
-	run_stmt(p, n.else_stmt)
+	note_branch(p, cond.term, "when the condition on line %d does not hold", condition.pos.line)
+	run_stmt(p, else_stmt)
 	if p.refused == "" {
 		p.state = join_pstates(p, {done, p.state})
 	}
@@ -513,6 +537,7 @@ exec_switch :: proc(p: ^Prover, n: ^ast.Switch_Stmt) {
 		}
 		rest := copy_pstate(p.state)
 		narrow(p, hit)
+		note_branch(p, hit, "in the case on line %d", clause.pos.line)
 		entries[i] = p.state
 		p.state = rest
 		narrow(p, negated(hit))
@@ -524,6 +549,7 @@ exec_switch :: proc(p: ^Prover, n: ^ast.Switch_Stmt) {
 	} else {
 		append(&ends, p.state)
 	}
+	note_branch(p, "", "when no case before matches in the switch on line %d", n.pos.line)
 	p.falls.dead = true
 	for stmt, i in clauses {
 		p.state = p.falls.dead ? entries[i] : join_pstates(p, {entries[i], p.falls})

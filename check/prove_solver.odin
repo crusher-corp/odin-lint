@@ -22,6 +22,10 @@ Question_Kind :: enum {
 	Guess, // about a loop, made by the prover; a wrong one is dropped without a word
 	Sane, // the requirements can hold at all
 	Ends, // a number counts down in a loop, also a guess; nothing rests on it
+	// The rest are about a caller without a contract, see prove_callers.odin.
+	Demand, // what a procedure that it calls requires
+	Ground, // what the answers about its calls rest on
+	Probe, // whether there is a run of some kind: "Proved" says there is none
 }
 
 Question :: struct {
@@ -32,6 +36,7 @@ Question :: struct {
 	key:     string, // of a guess
 	loop:    int, // whose end it is about
 	way:     int, // and which of the numbers that may count down
+	known:   string, // values that need no solver, for the example
 	shows:   []string, // the names whose values are asked for
 	asked:   bool,
 	from:    int, // where it stands in the script
@@ -52,12 +57,14 @@ Answer :: enum {
 STEPS :: 30_000_000
 GUESS_STEPS :: 2_000_000
 EXACT_STEPS :: 15_000_000
+CALLER_STEPS :: 2_000_000 // of a caller without a contract, where nobody asked for a proof
 MOST_MILLISECONDS :: 60_000
 // Of one procedure. Exact floats get less: what they do not settle in seconds they seldom settle in minutes.
 MOST_SECONDS := [Pass]int {
 	.Abstract = 120,
 	.Exact    = 30,
 }
+MOST_SECONDS_OF_CALLER :: 15
 
 // Stand for the limits until the script is written.
 FULL_LIMIT :: "FULL_LIMIT"
@@ -127,18 +134,22 @@ ask :: proc(p: ^Prover, q: Question, goal: string) {
 		id := len(p.questions)
 		q.from = strings.builder_len(p.out)
 		write(p, "(push 1)")
-		write(p, "(set-option :rlimit %s)", q.kind == .Safety || q.kind == .Contract ? FULL_LIMIT : GUESS_LIMIT)
+		full := q.kind == .Safety || q.kind == .Contract || q.kind == .Demand || q.kind == .Ground
+		write(p, "(set-option :rlimit %s)", full ? FULL_LIMIT : GUESS_LIMIT)
 		write(p, "(assert %s)", p.state.pc)
-		write(p, q.kind == .Sane ? "(assert %s)" : "(assert (not %s))", goal)
+		write(p, q.kind == .Sane || q.kind == .Probe ? "(assert %s)" : "(assert (not %s))", goal)
 		write(p, "(echo \"#%d\")\n(check-sat)", id)
-		if q.kind == .Safety || q.kind == .Contract {
+		if full || q.kind == .Probe {
 			q.shows = write_shows(p)
 		}
 		write(p, "(echo \"#end\")\n(pop 1)")
 		q.to = strings.builder_len(p.out)
 		append(&p.questions, q)
 	}
-	if q.kind != .Sane && q.kind != .Ends {
+	#partial switch q.kind {
+	case .Sane, .Ends, .Probe:
+	case .Demand: // it is not checked when the program runs, so what comes after may not rest on it
+	case:
 		fact(p, goal)
 	}
 }
@@ -148,8 +159,21 @@ must :: proc(p: ^Prover, goal: string, node: ^ast.Node, format: string, args: ..
 	if p.spec || p.quiet || goal == "true" {
 		return // a contract is mathematics: nothing in it can go wrong
 	}
+	if p.calling != nil && !is_unchecked(p) {
+		fact(p, goal) // the program stops here if it does not hold
+		return
+	}
 	text := fmt.aprintf(format, ..args)
-	ask(p, question(p, .Safety, node.pos, text), goal)
+	ask(p, question(p, p.calling == nil ? .Safety : .Ground, node.pos, text), goal)
+}
+
+// The same where the program does not stop but goes on with something that the prover does not follow.
+must_hold :: proc(p: ^Prover, goal: string, node: ^ast.Node, format: string, args: ..any) {
+	if p.calling == nil {
+		must(p, goal, node, format, ..args)
+	} else if !p.spec && !p.quiet && goal != "true" {
+		ask(p, question(p, .Ground, node.pos, fmt.aprintf(format, ..args)), goal)
+	}
 }
 
 // A question about the code at `pos`. In a procedure that is run in place of a call, it is reported at the call.
@@ -234,6 +258,9 @@ read_answers :: proc(p: ^Prover, said: string) -> (complaint: string) {
 		}
 		if q.answer == .Refuted {
 			q.example = example_of(q.shows, parts[1:])
+			if q.known != "" {
+				q.example = q.example == "" ? q.known : fmt.aprintf("%s, %s", q.known, q.example)
+			}
 		}
 	}
 	return
@@ -370,7 +397,8 @@ script_text :: proc(all: ^Prove, p: ^Prover, pass: Pass) -> string {
 		}
 	}
 	strings.write_string(&b, out[at:])
-	text, _ := strings.replace_all(strings.to_string(b), FULL_LIMIT, pass == .Exact && has_floats(p) ? fmt.tprint(EXACT_STEPS) : fmt.tprint(STEPS))
+	steps := p.calling != nil ? CALLER_STEPS : pass == .Exact && has_floats(p) ? EXACT_STEPS : STEPS
+	text, _ := strings.replace_all(strings.to_string(b), FULL_LIMIT, fmt.tprint(steps))
 	text, _ = strings.replace_all(text, GUESS_LIMIT, fmt.tprint(GUESS_STEPS))
 	if pass == .Abstract {
 		for pair in ABSTRACT {
@@ -394,6 +422,7 @@ Job :: struct {
 	info:     ^PProc,
 	at:       int, // in the list of all procedures
 	p:        ^Prover,
+	calling:  Calling, // `of` is nil for a whole proof
 	pass:     Pass,
 	guessing: bool,
 	round:    int, // of guessing
@@ -426,7 +455,7 @@ solve_jobs :: proc(all: ^Prove, jobs: ^[dynamic]Job, provers: []^Prover) {
 					finish_job(all, jobs, provers, job)
 					continue
 				}
-				run = {start_solver(all, script, i, job.pass), job, true, key, time.tick_now()}
+				run = {start_solver(all, script, i, job.p.calling != nil ? min(MOST_SECONDS[job.pass], MOST_SECONDS_OF_CALLER) : MOST_SECONDS[job.pass]), job, true, key, time.tick_now()}
 				busy += 1
 				continue
 			}
@@ -476,7 +505,7 @@ answer_path :: proc(all: ^Prove, i: int) -> string {
 }
 
 @(private = "file")
-start_solver :: proc(all: ^Prove, text: string, i: int, pass: Pass) -> os.Process {
+start_solver :: proc(all: ^Prove, text: string, i, seconds: int) -> os.Process {
 	script := fmt.aprintf("%s/%d.smt2", all.folder, i)
 	if err := os.write_entire_file(script, transmute([]u8)text); err != nil {
 		fail("cannot write", script, err)
@@ -486,7 +515,7 @@ start_solver :: proc(all: ^Prove, text: string, i: int, pass: Pass) -> os.Proces
 		fail("cannot write", answer_path(all, i), err)
 	}
 	defer os.close(out)
-	process, start_err := os.process_start({command = {all.solver, "-memory:2048", fmt.aprintf("-T:%d", MOST_SECONDS[pass]), fmt.aprintf("-t:%d", MOST_MILLISECONDS), script}, stdout = out, stderr = out})
+	process, start_err := os.process_start({command = {all.solver, "-memory:2048", fmt.aprintf("-T:%d", seconds), fmt.aprintf("-t:%d", MOST_MILLISECONDS), script}, stdout = out, stderr = out})
 	if start_err != nil {
 		fail("cannot start the solver", all.solver, start_err, "(install z3, or set Z3 to its path)")
 	}

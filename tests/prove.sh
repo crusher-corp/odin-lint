@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # prove.sh: runs the prover on tests/prove. In `holds` every procedure must be proved. In `wrong` the lines reported must
 # be exactly those marked `// want`, and in `refused` exactly those that it says it cannot prove.
+# In `callers`, `-prove:all` must also say of every call what is marked `// call:` there, and give the `requires` or the
+# `prove` that is marked after it, or none.
 # Needs build/odin-lint, see build.sh, and z3 (or Z3, its path).
 set -u
 cd "$(dirname "$(realpath "$0")")/.."
@@ -17,7 +19,21 @@ check() {
 		return 1
 	fi
 }
+listing() {
+	local folder="$PWD/tests/prove/callers" got want lines
+	got="$(LINT_ARGS=-prove:all ./lint.sh "$folder")"
+	want="$(sed -nE '/\/\/ call: /{=;s:.*// call\: ([a-z]+)( // (.*))?$:\1 \3:;s: $::;p}' "$folder/callers.odin" | paste -d' ' - - | sort -n)"
+	lines="$(sed -nE 's:^.*/callers\.odin\:([0-9]+)\: .* calls `[^`]*`\: (shown|broken|not decided)(.*)$:\1 \2\3:p' <<<"$got" |
+		sed -E 's: not decided: open:;s:^([0-9]+ open).*would show it\: // :\1 :;/^[0-9]+ open (requires|prove)/!s:^([0-9]+ [a-z]+).*:\1:' | sort -n -u)"
+	if [ "$want" = "$lines" ]; then
+		echo "ok   callers, listed: $(grep -c . <<<"$want") calls"
+	else
+		echo "FAIL callers, listed (< marked, > listed):"; diff <(echo "$want") <(echo "$lines") | grep '^[<>]'
+		return 1
+	fi
+}
 jobs=()
+listing & jobs+=($!)
 for folder in tests/prove/*/; do check "$(basename "$folder")" & jobs+=($!); done
 bad=0
 for job in "${jobs[@]}"; do wait "$job" || bad=1; done

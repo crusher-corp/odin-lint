@@ -283,6 +283,9 @@ unseen_vals :: proc(p: ^Prover, u: Unseen, call: ^ast.Call_Expr) -> []Val {
 		p.state.dead = true
 		return {}
 	}
+	if p.calling != nil && (!u.library || u.callee.pkg == "testing") {
+		narrow(p, unknown_term(p, "Bool", "returns")) // it may stop the program
+	}
 	vals: [dynamic]Val
 	for type in types {
 		append(&vals, unknown_val(p, type, "given"))

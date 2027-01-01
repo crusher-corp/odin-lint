@@ -113,8 +113,50 @@ calls_something :: proc(e: ^ast.Expr) -> bool {
 	return found
 }
 
+leaves_loop :: proc(node: ^ast.Node) -> bool {
+	found := false
+	visit := ast.Visitor {
+		visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+			if node == nil {
+				return nil
+			}
+			if _, leaves := node.derived.(^ast.Or_Branch_Expr); leaves {
+				(^bool)(v.data)^ = true
+			}
+			return v
+		},
+		data = &found,
+	}
+	ast.walk(&visit, node)
+	return found
+}
+
 @(private = "file")
 call_vals :: proc(p: ^Prover, call: ^ast.Call_Expr, want: ^PType, count: int) -> []Val {
+	vals := vals_of_call(p, call, want, count)
+	if p.refused == "" && !p.quiet && stops(p, call) {
+		p.state.dead, p.state.pc = true, "false"
+	}
+	return vals
+}
+
+// Whether nothing comes after this call. The types leave out `-> !`. The compiler sees to it that a procedure with it
+// ends in a call that has it too. A panic is a mistake, so a whole proof does not take one for an end.
+@(private = "file")
+stops :: proc(p: ^Prover, call: ^ast.Call_Expr) -> bool {
+	callee, ok := callee_of(p.c, call)
+	if !ok {
+		return false
+	}
+	if info, known := p.all.procs[callee.entity]; known {
+		return info.lit.type.diverging
+	}
+	u, unseen := unseen_call(p.all, p.c, call)
+	return unseen && u.library && !u.value && never_returns(p.c, callee) && (p.calling != nil || callee.pkg == "os")
+}
+
+@(private = "file")
+vals_of_call :: proc(p: ^Prover, call: ^ast.Call_Expr, want: ^PType, count: int) -> []Val {
 	if is_cast(p.c, call) {
 		type := type_from(p, call.expr)
 		return one(cast_val(p, val_of(p, call.args[0], type), type, call))
@@ -711,6 +753,8 @@ run_inline :: proc(p: ^Prover, info: ^PProc, args: []Val, call: ^ast.Call_Expr) 
 call_by_contract :: proc(p: ^Prover, info: ^PProc, args: []Val, call: ^ast.Call_Expr) -> []Val {
 	outer := step_in(p, info.c)
 	defer step_out(p, outer)
+	// What the callee ensures, it does only if it was given what it requires. In a whole proof that is known by then.
+	given := "true"
 	hidden: map[i32]Val
 	for param, i in info.params {
 		append(&p.names, PName{name = param.name, entity = -1, val = args[i]})
@@ -718,16 +762,26 @@ call_by_contract :: proc(p: ^Prover, info: ^PProc, args: []Val, call: ^ast.Call_
 			hidden[param.entity] = v
 		}
 		if param.type.kind == .Pointer && !param.may_be_nil {
+			there := fmt.aprintf("(not (= (p_obj %s) 0))", args[i].term)
+			if p.calling != nil && is_demanding(info) {
+				demand(p, info, -1 - i, there, fmt.aprintf("`%s` needs a `%s` that is not nil", info.name, param.name), outer.c, call)
+				given = both(given, there)
+				continue
+			}
 			p.c = outer.c
-			must(
-				p, fmt.aprintf("(not (= (p_obj %s) 0))", args[i].term), call,
-				"`%s` of `%s` can be nil", param.name, info.name,
-			)
+			must(p, there, call, "`%s` of `%s` can be nil", param.name, info.name)
 			p.c = info.c
 		}
 	}
-	for clause in info.expects {
-		require(p, clause, info, outer.c, call)
+	for clause, i in info.expects {
+		if p.calling == nil {
+			require(p, clause, info, outer.c, call)
+		} else if goal := clause_term(p, clause); i < len(info.requires) {
+			demand(p, info, i, goal, fmt.aprintf("`%s` needs `%s`%s", info.name, clause.text, whose(clause)), outer.c, call)
+			given = both(given, goal)
+		} else {
+			fact(p, goal) // an assert: the program stops here
+		}
 	}
 	p.old = copy_pstate(p.state)
 	for param, i in info.params {
@@ -753,7 +807,8 @@ call_by_contract :: proc(p: ^Prover, info: ^PProc, args: []Val, call: ^ast.Call_
 		}
 	}
 	for clause in info.ensures {
-		fact(p, clause_term(p, clause))
+		ensured := clause_term(p, clause)
+		fact(p, p.calling == nil ? ensured : fmt.aprintf("(=> %s %s)", given, ensured))
 	}
 	return vals[:]
 }
