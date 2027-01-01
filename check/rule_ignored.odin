@@ -68,14 +68,23 @@ Declared :: struct {
 	last:       string, // the name of the last result, "" when it has none
 	optional:   bool,
 	can_be_nil: bool, // its first result is a pointer, and it has a `return nil`, see `gives_pointer`
+	when_asked: bool, // that only under an `if .Closed in options`, so a caller without `.Closed` never gets it
 	several:    bool, // and others follow
+	hands_on:   []string, // its first result is a pointer, and can be the nil of these, see nil_library.odin
 	can_miss:   bool, // its only result is a number, and it has a `return -1`
+}
+
+// What a file declares.
+Declarations :: struct {
+	at:    map[int]Declared, // by the offset of the procedure's name
+	built: bool, // its `#+build` lines let it in
+	named: map[string][dynamic]int, // where the procedures outside of others are, more than one with a `when`
 }
 
 // What is learnt once for the whole run.
 @(private = "file")
 Known :: struct {
-	files:    map[int]map[int]Declared, // file, then offset of the procedure's name
+	files:    map[string]^Declarations, // by the path
 	returned: map[string]bool, // types that an `or_return` takes
 	scanned:  bool,
 }
@@ -389,15 +398,22 @@ declared_of :: proc(c: ^Check, index: i32) -> Declared {
 	if e == nil || e.file < 0 || e.kind != .Procedure {
 		return {}
 	}
-	if e.file not_in known.files {
-		known.files[e.file] = read_declarations(c.sem.files[e.file])
+	return declarations_of(c.sem.files[e.file]).at[e.offset]
+}
+
+// Parses a file the first time something asks for it.
+declarations_of :: proc(path: string) -> ^Declarations {
+	if old, has := known.files[path]; has {
+		return old
 	}
-	declarations := known.files[e.file]
-	return declarations[e.offset]
+	declarations := new(Declarations)
+	known.files[path] = declarations
+	read_declarations(path, declarations)
+	return declarations
 }
 
 @(private = "file")
-read_declarations :: proc(path: string) -> (declarations: map[int]Declared) {
+read_declarations :: proc(path: string, declarations: ^Declarations) {
 	src, err := os.read_entire_file(path, context.allocator)
 	if err != nil {
 		return
@@ -411,6 +427,8 @@ read_declarations :: proc(path: string) -> (declarations: map[int]Declared) {
 	if !parser.parse_file(&p, file) {
 		return
 	}
+	target := parser.Build_Target{ODIN_OS, ODIN_ARCH, ""}
+	declarations.built = parser.match_build_tags(parser.parse_file_tags(file^), target)
 	visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		if node == nil {
 			return nil
@@ -422,16 +440,43 @@ read_declarations :: proc(path: string) -> (declarations: map[int]Declared) {
 		for value, i in decl.values {
 			lit := value.derived.(^ast.Proc_Lit) or_continue
 			if i < len(decl.names) {
-				(^map[int]Declared)(v.data)[decl.names[i].pos.offset] = declared_by(lit)
+				(^Declarations)(v.data).at[decl.names[i].pos.offset] = declared_by(lit)
 			}
 		}
 		return v
 	}
-	v := ast.Visitor{visit, &declarations}
+	v := ast.Visitor{visit, declarations}
 	for decl in file.decls {
 		ast.walk(&v, decl)
+		name_declared(declarations, decl)
 	}
-	return
+}
+
+// Notes the names of the procedures that the rest of the package can call.
+@(private = "file")
+name_declared :: proc(declarations: ^Declarations, stmt: ^ast.Stmt) {
+	if stmt == nil {
+		return
+	}
+	#partial switch s in stmt.derived_stmt { 	// nothing else holds a declaration outside of a procedure
+	case ^ast.Value_Decl:
+		for name in s.names {
+			ident := name.derived.(^ast.Ident) or_continue
+			if ident.pos.offset in declarations.at {
+				if ident.name not_in declarations.named {
+					declarations.named[ident.name] = {}
+				}
+				append(&declarations.named[ident.name], ident.pos.offset)
+			}
+		}
+	case ^ast.When_Stmt:
+		name_declared(declarations, s.body)
+		name_declared(declarations, s.else_stmt)
+	case ^ast.Block_Stmt:
+		for inner in s.stmts {
+			name_declared(declarations, inner)
+		}
+	}
 }
 
 @(private = "file")
@@ -444,6 +489,10 @@ declared_by :: proc(lit: ^ast.Proc_Lit) -> (declared: Declared) {
 	pointer: bool
 	pointer, declared.several = gives_pointer(lit)
 	declared.can_be_nil = pointer && has_return_nil(lit)
+	declared.when_asked = declared.can_be_nil && !has_return_nil(lit, flags = false)
+	if pointer && (!declared.can_be_nil || declared.when_asked) {
+		declared.hands_on = handed_on(lit)
+	}
 	declared.can_miss = !declared.several && has_return_minus_one(lit)
 	names := results.list[len(results.list) - 1].names
 	if len(names) == 0 {
@@ -496,10 +545,11 @@ has_return_minus_one :: proc(lit: ^ast.Proc_Lit) -> (found: bool) {
 }
 
 // Whether some `return nil` may surprise a caller. Left out: `if p == nil {return nil}` for a parameter, as that caller
-// passed nil.
+// passed nil. Without `flags` also `if .Closed in options {return nil}`, as that caller asked for it.
 @(private = "file")
-has_return_nil :: proc(lit: ^ast.Proc_Lit) -> bool {
+has_return_nil :: proc(lit: ^ast.Proc_Lit, flags := true) -> bool {
 	Search :: struct {
+		flags:  bool,
 		params: map[string]bool,
 		found:  bool,
 	}
@@ -512,7 +562,7 @@ has_return_nil :: proc(lit: ^ast.Proc_Lit) -> bool {
 		case ^ast.Proc_Lit:
 			return nil
 		case ^ast.If_Stmt:
-			if n.init == nil && is_param_nil(s.params, n.cond) {
+			if n.init == nil && (is_param_nil(s.params, n.cond) || !s.flags && is_param_flag(s.params, n.cond)) {
 				if n.else_stmt != nil {
 					ast.walk(v, n.else_stmt)
 				}
@@ -531,12 +581,21 @@ has_return_nil :: proc(lit: ^ast.Proc_Lit) -> bool {
 		param, named := test.left.derived.(^ast.Ident)
 		return named && param.name in params
 	}
+	is_param_flag :: proc(params: map[string]bool, cond: ^ast.Expr) -> bool {
+		test, ok := cond.derived.(^ast.Binary_Expr)
+		if !ok || test.op.kind != .In {
+			return false
+		}
+		_, flag := test.left.derived.(^ast.Implicit_Selector_Expr)
+		param, named := test.right.derived.(^ast.Ident)
+		return flag && named && param.name in params
+	}
 	is_nil :: proc(e: ^ast.Expr) -> bool {
 		ident, ok := e.derived.(^ast.Ident)
 		return ok && ident.name == "nil"
 	}
 
-	s: Search
+	s := Search{flags = flags}
 	if lit.type.params != nil {
 		for field in lit.type.params.list {
 			for name in field.names {

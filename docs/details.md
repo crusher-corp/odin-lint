@@ -4,13 +4,13 @@ How each part works, what it was measured on and what it misses. Start with the 
 
 ## Score
 
-The first tool that notices each bug in `tests/bugs/` (22 simple ones) and `tests/hard/` (30 harder ones):
+The first tool that notices each bug in `tests/bugs/` (23 simple ones) and `tests/hard/` (30 harder ones):
 
 | Tool | When | Simple | Hard |
 |---|---|---|---|
 | `check` | every edit | 3 | 0 |
 | `vet` | every edit | 4 | 2 |
-| `lint` | every edit | 11 | 25 |
+| `lint` | every edit | 12 | 25 |
 | `run`: the program stops by itself | when a test reaches the bug | 2 | 0 |
 | `checked`: `checked.sh` | when a test run through it reaches the bug | 2 | 3 |
 
@@ -69,7 +69,8 @@ names and types from the compiler.
 - `ignored`: an error or ok flag that a statement drops, or an error dropped with `_` and no
   comment saying why.
 - `nil`: a pointer followed before anything looked at it, when it came from a procedure with a
-  `return nil`, or from `&m[key]` on a map that may not have the key.
+  `return nil`, or from `&m[key]` on a map that may not have the key. A procedure of `core:` or another package counts
+  too, also when it only returns what another one there gave it: `thread.create` is nil when the system refuses a thread.
 - `needs`: a procedure that touches more than the comment above it allows, see [Needs](#needs).
 - `must`: a file, socket, thread or anything else with an opener that is still open when nobody can close it any more,
   see [Must close](#must-close).

@@ -14,10 +14,12 @@ gives_pointer :: proc(lit: ^ast.Proc_Lit) -> (pointer, several: bool) {
 	if results == nil || len(results.list) == 0 || takes_type(lit) {
 		return
 	}
-	_, pointer = results.list[0].type.derived.(^ast.Pointer_Type)
-	last := results.list[len(results.list) - 1]
+	first, last := results.list[0], results.list[len(results.list) - 1]
+	if first.type != nil { 	// `-> (n := 0)` has no type
+		_, pointer = first.type.derived.(^ast.Pointer_Type)
+	}
 	several = len(results.list) > 1 || len(last.names) > 1
-	if several {
+	if several && last.type != nil {
 		#partial switch type in last.type.derived {
 		case ^ast.Pointer_Type:
 			pointer = false

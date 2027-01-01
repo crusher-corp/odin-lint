@@ -197,7 +197,7 @@ It helps, but it does not make Odin as safe as Rust.
 
 | Programs | Caught at the edit | Caught when a test reaches the bug |
 |---|---|---|
-| `tests/bugs/`: 22 simple ones | 18 | 4 |
+| `tests/bugs/`: 23 simple ones | 19 | 4 |
 | `tests/hard/`: 30 harder ones, such as a pointer freed by another procedure | 27 | 3 |
 
 The hard ones have a twin in Rust. Its compiler refuses 21 of them and 2 cannot be written at all. Of the other 7, 5 stop

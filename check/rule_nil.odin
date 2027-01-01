@@ -3,7 +3,7 @@ nil: a pointer that can be nil, followed before anything looked at it. Rust has 
 
 A pointer can be nil when it comes from:
 - a procedure whose only result is a pointer and that says `return nil` somewhere (see `has_return_nil`), or that hands
-  on what can be nil (nil_handed.odin);
+  on what can be nil (nil_handed.odin), also in `core:` and other packages (nil_library.odin);
 - `&m[key]` on a map, which is nil when the key is missing. Left alone when the procedure looked the key up, stored it or
   loops over the map before;
 - a procedure that returns a pointer and whether it worked, when nothing looked at the second (nil_status.odin);

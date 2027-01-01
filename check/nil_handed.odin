@@ -14,6 +14,7 @@ Loop_Span :: struct {
 @(private = "file")
 Result :: struct {
 	cause:   string,
+	library: string, // the same for a procedure of another package, and then the whole sentence
 	running: bool,
 }
 
@@ -33,7 +34,11 @@ nil_result :: proc(c: ^Check, callee: Callee) -> (cause: string, several: bool) 
 		the_results[callee.entity] = known
 		home, found := home_of(c, callee.entity)
 		if !found {
-			return
+			e := entity(c, callee.entity) or_else nil
+			if e != nil && e.file >= 0 && len(declared.hands_on) > 0 {
+				known.library = library_nil(c.sem.files[e.file], int(e.offset), callee.called)
+			}
+			return known.library, several
 		}
 		if pointer, _ := gives_pointer(home.lit); !pointer {
 			return
@@ -44,6 +49,9 @@ nil_result :: proc(c: ^Check, callee: Callee) -> (cause: string, several: bool) 
 		}
 		run_nil(home.c, home.lit, &run) // `home.c` is a second copy of the file, so nothing is reported twice
 		known.running = false
+	}
+	if known.library != "" {
+		return known.library, several
 	}
 	if known.running || known.cause == "" {
 		return
