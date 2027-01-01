@@ -1,6 +1,7 @@
 package odin_lint_fuzz
 
 import "base:runtime"
+@(require) import "base:sanitizer" // only used with -sanitize:address
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -137,8 +138,25 @@ type_info_is_text :: proc(info: ^runtime.Type_Info) -> bool {
 
 @(private = "file")
 new_value :: proc(info: ^runtime.Type_Info, count := 1) -> rawptr {
-	data, _ := mem.alloc(max(info.size * count, 1), max(info.align, 1)) // nil is found when it is used
+	size, align := info.size * count, max(info.align, 1)
+	data, _ := mem.alloc(max(size, 1), align) // nil is found when it is used
+	forbid_rest(data, size, align)
 	return data
+}
+
+// The allocator takes a little more than it was asked for. AddressSanitizer must report that too.
+@(private = "file")
+forbid_rest :: proc(data: rawptr, size, align: int) {
+	when .Address in ODIN_SANITIZER_FLAGS {
+		if data == nil {
+			return
+		}
+		rest := 0
+		for rest <= max(align, align_of(rawptr)) && !sanitizer.address_is_poisoned(rawptr(uintptr(data) + uintptr(size + rest))) {
+			rest += 1
+		}
+		sanitizer.address_poison(rawptr(uintptr(data) + uintptr(size)), rest) // all at once: parts of 8 bytes are not kept
+	}
 }
 
 @(private = "file")
@@ -186,7 +204,11 @@ fill :: proc(s: ^Source, p: rawptr, info: ^runtime.Type_Info, deep: int) {
 		for _ in 0 ..< n {
 			strings.write_rune(&b, letter(s))
 		}
-		(^string)(p)^ = strings.to_string(b)
+		text := strings.to_string(b)
+		raw := (^runtime.Raw_String)(p)
+		raw^ = {cast([^]u8)new_value(type_info_of(u8), len(text)), len(text)}
+		mem.copy(raw.data, raw_data(text), len(text))
+		strings.builder_destroy(&b)
 	case ^runtime.Type_Info_Enum:
 		if len(t.values) > 0 {
 			v := t.values[choose(s, u64(len(t.values)))]

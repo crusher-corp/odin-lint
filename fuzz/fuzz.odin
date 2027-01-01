@@ -36,7 +36,11 @@ Offer :: struct {
 
 TRIES :: #config(FUZZ_TRIES, 5000)
 LONGEST_SWEEP :: #config(FUZZ_SECONDS, 10) * time.Second
-LONGEST_CALL :: time.Second
+when ODIN_SANITIZER_FLAGS & {.Address, .Memory, .Thread} == {} {
+	LONGEST_CALL :: time.Second
+} else {
+	LONGEST_CALL :: 10 * time.Second // a sanitizer is slow, and slower still to report
+}
 BACKSTOP :: LONGEST_SWEEP + 20 * time.Second // should a child not end by itself
 MOST_SHRINKS :: 1000
 LONGEST_SHRINK :: LONGEST_SWEEP / 2
@@ -277,10 +281,57 @@ call :: proc(job: ^Job, mode: string, n: int) -> (r: Result) {
 	}
 	text, _ := os.read_entire_file(path, context.allocator) // then it is empty
 	r.said = strings.trim_space(string(text))
+	if short, is_report := sanitizer_report(r.said); is_report {
+		r.said = short
+	}
 	if r.said == "" {
 		r.said = "stops without a word, as for memory that is not there"
 	}
 	return
+}
+
+// A report of AddressSanitizer in one line, with the first place in it that is code of the user.
+@(private = "file")
+sanitizer_report :: proc(said: string) -> (short: string, ok: bool) {
+	HEAD :: "ERROR: AddressSanitizer: "
+	at := strings.index(said, HEAD)
+	if at < 0 {
+		return
+	}
+	copies := os.dir(os.args[0]) // the copy of /a/b.odin is COPIES/a/b.odin
+	kind, access, place: string
+	lines := said[at + len(HEAD):]
+	for line in strings.split_lines_iterator(&lines) {
+		switch {
+		case kind == "":
+			kind, _, _ = strings.partition(line, " ")
+		case access == "" && (strings.has_prefix(line, "READ of size ") || strings.has_prefix(line, "WRITE of size ")):
+			access, _, _ = strings.partition(line, " at ")
+			access, _, _ = strings.partition(access, " thread ")
+		case place == "":
+			place = place_in_copy(line, copies)
+		}
+	}
+	if kind == "use-after-poison" {
+		kind = "use-after-poison, past the end of an argument or in arena memory that was freed"
+	}
+	return fmt.aprintf("%s%sAddressSanitizer: %s%s%s", place, place == "" ? "" : " ", kind, access == "" ? "" : ", ", access), true
+}
+
+// "/a/b.odin(7)" of a stack frame that ends in "COPIES/a/b.odin:7:2", or "" if it is in no copy of a package.
+@(private = "file")
+place_in_copy :: proc(frame, copies: string) -> string {
+	at := strings.index(frame, copies)
+	if at < 0 || !strings.has_prefix(strings.trim_space(frame), "#") {
+		return ""
+	}
+	path := frame[at + len(copies):]
+	colon := strings.index(path, ".odin:")
+	if colon < 0 || strings.has_prefix(path, "/odin_lint_") {
+		return ""
+	}
+	line, _, _ := strings.partition(path[colon + len(".odin:"):], ":")
+	return fmt.tprintf("%s(%s)", path[:colon + len(".odin")], line)
 }
 
 // What went wrong, without the numbers that differ from call to call: the place, or all of it if there is none.
