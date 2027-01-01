@@ -45,11 +45,11 @@ middle :: proc(lo, hi: int) -> int {
 }
 ```
 
-This looks fine and passes most tests. odin-lint finds two inputs that break it:
+This looks fine and passes most tests. Added below the first example, it gets two reports, each with an input that breaks it:
 
 ```
-main.odin:18:2: [prove] `ensures: lo <= result && result <= hi` may not hold here, for example with hi = 1, lo = 9223372036854775806
-main.odin:18:10: [prove] `lo + hi` may not fit in int, for example with hi = 1, lo = 9223372036854775807
+main.odin:14:2: [prove] `ensures: lo <= result && result <= hi` may not hold here, for example with hi = 1, lo = 9223372036854775806
+main.odin:14:10: [prove] `lo + hi` may not fit in int, for example with hi = 1, lo = 9223372036854775807
 ```
 
 The first is a hole in the contract: nobody said that `lo` must not be larger than `hi`. The second is an overflow. This
@@ -69,24 +69,31 @@ and what a proof does not cover.
 
 ## What you get
 
-- **A check after every edit.** Runs the compiler with its strict flags, then looks for bugs the compiler lets through:
-  use after free, stale pointers, memory used after its arena was reset, leaks, ignored errors, nil pointers and data
-  shared between threads without a lock.
-- **Nothing left open.** Files, sockets and threads that some path forgets to close are reported. `// must: close` above
-  your own `open` asks the same of everyone who calls it.
-- **Limits on what a procedure may touch.** `// needs: nothing` above a procedure says that it uses no files, clock, random
-  numbers, globals or heap memory. `// needs: files, clock` allows those two. `// never: blocking, network` forbids those and
-  leaves the rest free. Whatever it calls in its package counts too.
-- **Proofs, where you ask for them.** A package with contracts is proved again after every edit. Code without contracts is
-  left alone.
+**After every edit, with nothing to set up in your code**
+
+- **Bugs the compiler lets through:** use after free, stale pointers, memory used after its arena was reset, leaks, ignored
+  errors, nil pointers, data shared between threads without a lock, and files, sockets or threads that some path forgets
+  to close. The compiler's own strict flags are on too.
 - **Better compile errors.** When the model calls something that does not exist, it is told what does, looked up in your
   own copy of Odin: ``there is no testing.errorf; use, from "core:testing": expectf``.
+- **Rules for the model.** `rules/odin.md` is a short page of advice on writing Odin, loaded when the model opens an Odin
+  file.
+
+**After every edit, where you write a comment that asks for it**
+
+| Comment above a procedure | What is checked |
+|---|---|
+| `// requires: lo <= hi`, `// ensures: result >= lo` | a proof that the code keeps its promise |
+| `// needs: files, clock` | it touches nothing else outside its arguments, and neither does what it calls in its package. `// needs: nothing` allows nothing |
+| `// never: blocking, network` | the other way round: these are forbidden, the rest is free |
+| `// must: close` | whoever calls it also calls `close` or hands the thing on, on every path |
+
+**When you run it**
+
 - **Overflow checks for your tests.** Odin wraps integers in silence. `checked.sh` runs your tests so that they stop when
   a number does not fit, or a contract is broken.
 - **Made-up tests.** `checked.sh fuzz` calls each procedure that has a contract with thousands of made-up arguments, and
   prints the simplest ones that break it.
-- **Rules for the model.** `rules/odin.md` is a short page of advice on writing Odin, loaded when the model opens an Odin
-  file.
 - **Strict mode (experimental).** Refuses any line it cannot show to be memory safe.
 
 ## Install
@@ -150,6 +157,11 @@ The three scripts do different jobs:
 | `odin-check-shell.sh` | the same, for files changed by a shell command |
 | `odin-explain.sh` | adds help to compile errors |
 
+**4. See that it works.** Start a new Claude Code session and ask it to write the first example above to a file. It should
+be told about `first` right after the edit. To test the checker without Claude Code, run `./tests/bugs.sh`.
+
+To update later, run `git pull` and `./build.sh` in the same folder.
+
 ## Use it by hand
 
 ```sh
@@ -185,18 +197,10 @@ It helps, but it does not make Odin as safe as Rust.
 compiler with its strict flags on, 11 by odin-lint. The other 4 are caught when a test reaches them. These are simple
 versions of each bug, and harder ones can get past.
 
-**Helping a model get there faster.** Not shown yet. In a small trial, a model wrote 12 programs in each setup and got the
-errors back until its tests passed. Fewer tries is better, and 12 is perfect:
-
-| Setup | Tries |
-|---|---|
-| Rust | 12 |
-| Odin | 18 |
-| Odin with the rules and error help | 22 |
-
-So the help did not pay off there. That is one run with one small model (Haiku 5.5), and it did not test the check after
-each edit. The most common cause of failure was old library names. The rules and the error help have covered those since,
-but the trial has not been repeated.
+**Helping a model get there faster.** Not shown yet. In one small trial, a model that was given the rules and the error help
+needed more tries than one without them: 22 against 18, for 12 programs. In Rust it needed 12. The trial did not test the
+check after each edit, and has not been repeated since the help was improved. [The numbers](docs/details.md#help-with-compile-errors)
+are in the details.
 
 **Proving code.** It works well on code that computes: numbers, arrays, structs, loops. Of 190 procedures in eleven game
 libraries, it proves 80 with no help at all. Most others need a condition that is written nowhere: a ballistics library
