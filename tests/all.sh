@@ -28,6 +28,9 @@ one() {
 	printf '%-4s %-12s exit %-3s %4ss\n' "$mark" "$1" "$rc" $((SECONDS - start))
 }
 export -f one
+for name in "${suites[@]}"; do
+	echo FAIL >"build/logs/$name.mark" # stays when a suite is killed or never starts
+done
 start=$SECONDS
 printf '%s\n' "${suites[@]}" | xargs -P "$jobs" -I{} bash -c 'one {}'
 
