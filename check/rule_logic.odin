@@ -36,6 +36,9 @@ rule_logic :: proc(c: ^Check) {
 	for decl in c.file.decls {
 		ast.walk(&v, decl)
 	}
+	for p in c.procs {
+		calls_itself(&l, p)
+	}
 }
 
 @(private = "file")
@@ -76,8 +79,6 @@ logic_visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 	case ^ast.Comp_Lit:
 		copied_items(l, n.elems)
 		component_twice(l, n.elems)
-	case ^ast.Proc_Lit:
-		calls_itself(l, n)
 	}
 	return v
 }

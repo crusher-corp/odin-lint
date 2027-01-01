@@ -423,7 +423,7 @@ param_of :: proc(folder, name: string, param: int) -> string {
 	return len(declared) == 0 ? "" : param_name(declared[0], param)
 }
 
-// The name of parameter number `param`. A variadic one gives its name to all that follow.
+@(private = "file")
 param_name :: proc(type: ^ast.Proc_Type, param: int) -> string {
 	at := 0
 	if type.params == nil {

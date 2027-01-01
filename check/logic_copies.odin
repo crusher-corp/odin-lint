@@ -297,13 +297,80 @@ name_of_value :: proc(arg: ^ast.Expr) -> string {
 }
 
 @(private = "file")
+parameter_names_known: map[i32][]string // per entity: a popular procedure is called a thousand times
+
+@(private = "file")
+declaring_sources: map[int]string // per file
+
+// The name of parameter number `param`, "" when this cannot see it. Read from the words of the declaration: parsing the
+// whole package it stands in would take longer than all the rest of the rule.
+@(private = "file")
 parameter_name :: proc(c: ^Check, callee: Callee, param: int) -> string {
-	if home, ok := home_of(c, callee.entity); ok {
-		return param_name(home.lit.type, param)
+	names, known := parameter_names_known[callee.entity]
+	if !known {
+		names = declared_parameters(c, callee.entity)
+		parameter_names_known[callee.entity] = names
 	}
-	e := entity(c, callee.entity) or_else nil
-	if e == nil || e.pkg == "" || e.file < 0 || e.file >= len(c.sem.files) {
-		return ""
+	return param < len(names) ? names[param] : ""
+}
+
+@(private = "file")
+declared_parameters :: proc(c: ^Check, index: i32) -> []string {
+	e := entity(c, index) or_else nil
+	if e == nil || e.file < 0 || e.file >= len(c.sem.files) || e.offset < 0 {
+		return nil
 	}
-	return param_of(os.dir(c.sem.files[e.file]), callee.name, param)
+	src, is_read := declaring_sources[e.file]
+	if !is_read {
+		data, err := os.read_entire_file(c.sem.files[e.file], context.allocator)
+		src = err == nil ? string(data) : ""
+		declaring_sources[e.file] = src
+	}
+	if e.offset >= len(src) {
+		return nil
+	}
+	t: tokenizer.Tokenizer
+	tokenizer.init(&t, src[e.offset:], "", nil)
+	if name := tokenizer.scan(&t); name.text != e.name {
+		return nil // the file changed since
+	}
+	for {
+		#partial switch word := tokenizer.scan(&t); word.kind {
+		case .Colon, .Proc, .String, .Hash, .Ident, .Comment:
+		case .Open_Paren:
+			return names_in_list(&t)
+		case:
+			return nil // a group, or a value
+		}
+	}
+}
+
+// The names in `a, b: int, c := 1)`.
+@(private = "file")
+names_in_list :: proc(t: ^tokenizer.Tokenizer) -> []string {
+	names: [dynamic]string
+	in_type, depth := false, 0
+	for {
+		#partial switch word := tokenizer.scan(t); word.kind {
+		case .EOF:
+			return nil
+		case .Open_Paren, .Open_Bracket, .Open_Brace:
+			depth += 1
+		case .Close_Paren, .Close_Bracket, .Close_Brace:
+			if depth == 0 {
+				return names[:]
+			}
+			depth -= 1
+		case .Colon:
+			in_type = true
+		case .Comma:
+			in_type &&= depth > 0
+		case .Hash:
+			tokenizer.scan(t) // `#any_int`
+		case .Ident:
+			if !in_type {
+				append(&names, word.text)
+			}
+		}
+	}
 }

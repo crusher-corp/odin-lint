@@ -325,18 +325,16 @@ names_it :: proc(use: ^Use, expr: ^ast.Expr) -> bool {
 // --- calls ---
 
 // A procedure that calls itself on every way through.
-calls_itself :: proc(l: ^Logic, lit: ^ast.Proc_Lit) {
-	for p in l.c.procs {
-		if p.lit != lit || p.at < 0 || lit.body == nil {
-			continue
-		}
-		self := entity_at(l.c, p.at)
-		for node in certain_nodes(l.c, lit.body) {
-			call := node.derived.(^ast.Call_Expr) or_continue
-			if callee, ok := callee_of(l.c, call); ok && callee.entity == self && self >= 0 {
-				report(l.c, call.pos, "`%s` calls itself here on every way through, so it never returns", p.name)
-				return
-			}
+calls_itself :: proc(l: ^Logic, p: Proc) {
+	self := entity_at(l.c, p.at)
+	if self < 0 || p.lit.body == nil {
+		return
+	}
+	for node in certain_nodes(l.c, p.lit.body) {
+		call := node.derived.(^ast.Call_Expr) or_continue
+		if callee, ok := callee_of(l.c, call); ok && callee.entity == self {
+			report(l.c, call.pos, "`%s` calls itself here on every way through, so it never returns", p.name)
+			return
 		}
 	}
 }
