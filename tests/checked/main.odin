@@ -3,6 +3,7 @@
 package checked_cases
 
 import "core:os"
+import "near" // a symbolic link to far/near
 import "scale"
 
 NOTE :: #load("note.txt", string)
@@ -33,7 +34,7 @@ fits :: proc(n: int) {
 	half := f32(n) * 0.5 + 0.25
 	v := [3]f32{1, 2, half} * 2 - 1
 	assert(wrapped < small && bytes[1] == 0xFF && sample == -1 && back == max(u32) && v[0] == 1 && LAST == 3)
-	assert(marked(200, small) != 0 && mixed != cell && scale.twice(3) == 6 && len(NOTE) > 0)
+	assert(marked(200, small) != 0 && mixed != cell && scale.twice(3) == 6 && near.four_times(3) == 12 && len(NOTE) > 0)
 }
 
 main :: proc() {

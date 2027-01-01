@@ -16,14 +16,21 @@ bin="${ODIN_LINT:-$here/build/odin-lint}"
 odin="${ODIN:-odin}"
 [ $# -gt 1 ] || { sed -n 2,13p "$0"; exit 2; }
 [ -x "$bin" ] || { echo "checked.sh: $bin is missing, run ./build.sh" >&2; exit 2; }
-command="$1"; main="$(realpath "$2")"; shift 2
-[ -d "$main" ] || { echo "checked.sh: $main is not a folder" >&2; exit 2; }
+[ -d "$2" ] || { echo "checked.sh: $2 is not a folder" >&2; exit 2; }
+# The full path of a folder, with the symbolic links in it: the compiler keeps them too, and takes `..` from there.
+folder() {
+	case "$1" in /*) ;; *) cd -P . || return;; esac
+	CDPATH='' cd -- "$1" && pwd
+}
+command="$1"; main="$(folder "$2")" || exit 2; shift 2
 flags=(); collections=(); args=(); has_out=0; fuzz=()
 [ "$command" != fuzz ] || fuzz=("-fuzz:${FUZZ_ALLOW:-}")
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--) args=("$@"); break;;
-	-collection:*) value="${1#-collection:}"; collections+=("-collection:${value%%=*}=$(realpath "${value#*=}")");;
+	-collection:*)
+		value="${1#-collection:}"; where="$(folder "${value#*=}")" || exit 2
+		collections+=("-collection:${value%%=*}=$where");;
 	-vet*|-warnings-as-errors|-strict-style) ;; # for the original, not for the copy
 	-out:*) has_out=1; flags+=("$1");;
 	*) flags+=("$1");;
@@ -52,7 +59,7 @@ fi
 declare -A seen=()
 queue=("$main")
 for ((i = 0; i < ${#queue[@]}; i++)); do
-	dir="$(realpath "${queue[i]}")"
+	dir="${queue[i]}"
 	[ -z "${seen[$dir]:-}" ] || continue
 	seen[$dir]=1
 	sem="$out/semantics.json"; : >"$sem"
