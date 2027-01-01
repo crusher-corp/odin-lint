@@ -235,17 +235,21 @@ see:
 | `// trusted: reason` | an import | its procedures only borrow what they are given |
 | `// unsafe: reason` | a line, or the one above | the programmer vouches for it |
 
-Results so far. Refused counts the lines of the package itself, not of packages it imports:
+Results so far, measured 2027-01-01. Refused counts the lines of the package itself, not of packages it imports.
+"Before" is strict mode as it was a day earlier, run on the same source:
 
-| Package | Lines without tests | Refused | Marks needed |
-|---|---|---|---|
-| Ballistics library | 1,162 | 0 | 0 |
-| Network code: who sees what | 757 | 4 | 5, one of them on an import |
-| Network code: sockets | 1,630 | 169 | not tried |
-| Network code: encoding | 7,639 | 625 | not tried |
-| Game effects library | 2,880 | 0 | 0 |
-| Animation helper | 182 | 0 | 0 |
-| `check/`, this checker | 9,643 | 1,895 | not tried |
+| Package | Lines without tests | Refused before | Refused now | Marks needed |
+|---|---|---|---|---|
+| Ballistics library | 520 | 0 | 0 | 0 |
+| Network code: who sees what | 776 | 4 | 4 | 5, one of them on an import |
+| Network code: sockets | 1,966 | 190 | 147 | not tried |
+| Network code: encoding | 8,338 | 702 | 695 | not tried |
+| Game effects library, 7 packages | 3,482 | 0 | 0 | 0 |
+| Animation helper | 183 | 0 | 0 | 0 |
+| `check/`, this checker | 36,079 | 7,639 | 7,528 | not tried |
+| `core:encoding`, 16 packages that ran before | 17,325 | 2,324 | 1,943 | not tried |
+| `core:encoding/json` | 5,310 | crashed | 919 | not tried |
+| All 445 folders that ran before and now | 621,177 | 78,141 | 50,103 | not tried |
 
 It suits code that computes on its own data. Code that talks to the system, casts pointers or leans on a large
 library gets too many refusals to be worth it yet.
@@ -256,12 +260,18 @@ Limits:
 - It does not cover leaks, races, overflow (see below), nil, a bad index, or freeing with another allocator than the
   one that allocated. Nil and a bad index stop the program.
 - `_test.odin` files are not checked.
-- It is known to crash on one large package. The other parts are not affected.
+- Strict mode used to crash on 26 of 663 folders it was run on. It now gets through all of them. A name or a construct
+  it does not know is refused.
+- A folder in which the compiler finds no file for this system is an error, not a clean result.
 - Packages imported by a relative path are checked along with the one named, and what is refused in them is reported
   too. A `// trusted` mark on the import leaves a package out. A short list of core packages (`TRUSTED_CORE` in
   `check/strict.odin`) can be used for the calls it knows to be harmless; any other import, such as one from a
   collection, needs the mark.
-- Types are told apart by name only. Two packages that use the same names in a circle are refused.
+- Types are told apart by name only. When two packages in reach have a type of the same name and one of the two holds
+  references, values of it can be refused. Two packages that use the same names in a circle are refused too.
+- For a package it does not check, it reads the type declarations of the files for this system only.
+- Another name for a builtin (`imag :: builtin.imag`) is refused where it is called.
+- A write to read-only memory, such as a string literal turned into a `[]u8`, is not reported. It stops the program.
 - A slice stored in a struct counts as handed over for good. A procedure that keeps the caller's slice cannot be
   called twice with the same one from strict code.
 - `tests/strict/limits/` has other right code that it refuses.

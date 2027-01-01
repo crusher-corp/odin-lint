@@ -25,6 +25,8 @@ Strict_Types :: struct {
 	structs: map[string][dynamic][]Strict_Field, // those declared in the checked files
 	static:  map[i32]bool, // field entities marked `// static`
 	kinds:   map[string]Kind,
+	own:     map[string]bool, // the names of types that the checked files declare
+	outside: Foreign,
 }
 
 // These hold raw pointers that only the runtime reads.
@@ -37,22 +39,38 @@ PLAIN_NAMES := []string {
 	"i16be", "i32be", "i64be", "i128be", "u16be", "u32be", "u64be", "u128be", "f16be", "f32be", "f64be",
 }
 
+is_plain_name :: proc(s: string) -> bool {
+	for name in PLAIN_NAMES {
+		if s == name {
+			return true
+		}
+	}
+	return false
+}
+
+// Names of the language for what points at something.
+REFERENCE_NAMES :: []string{"string", "cstring", "string16", "cstring16", "rawptr", "any"}
+
 kind_of :: proc(t: ^Strict_Types, type: string) -> Kind {
 	if kind, known := t.kinds[type]; known {
 		return kind
 	}
-	// Two packages can use the same names the other way round, so that X holds a Y and Y holds an X. Neither is known then.
-	name := strings.clone(type)
-	t.kinds[name] = .Unknown
-	kind := find_kind(t, type)
-	t.kinds[name] = kind
+	open: map[string]bool
+	kind := find_kind(t, type, &open)
+	t.kinds[strings.clone(type)] = kind
 	return kind
 }
 
+// The worst kind of all types of that name. `open` holds the names already being looked into: two packages can use the
+// same names the other way round, so that X holds a Y and Y an X. Coming back to a name adds nothing, as all it is made
+// of is looked at where it was opened. What is found on the way is not kept: it lacks the part that was left out.
 @(private = "file")
-find_kind :: proc(t: ^Strict_Types, type: string) -> Kind {
+find_kind :: proc(t: ^Strict_Types, type: string, open: ^map[string]bool) -> Kind {
 	has :: strings.has_prefix
 	s := strings.trim_space(type)
+	if kind, known := t.kinds[s]; known {
+		return kind
+	}
 	switch {
 	case s == "":
 		return .Unknown
@@ -65,25 +83,68 @@ find_kind :: proc(t: ^Strict_Types, type: string) -> Kind {
 	case has(s, "matrix[") || has(s, "bit_set[") || has(s, "enum") || has(s, "bit_field") || has(s, "proc") || has(s, "untyped"):
 		return .Plain
 	case has(s, "distinct "):
-		return kind_of(t, s[len("distinct "):])
+		return find_kind(t, s[len("distinct "):], open)
+	case has(s, "#simd["):
+		return inside_kind(find_kind(t, element_type(s[len("#simd"):]), open)) // a vector, which can be of raw pointers
 	case has(s, "["):
-		return inside(kind_of(t, element_type(s)))
+		return inside_kind(find_kind(t, element_type(s), open))
 	case has(s, "struct"), has(s, "union"):
-		return kind_of_parts(t, s)
+		return kind_of_parts(t, s, open)
 	case has(s, "$"):
 		return .Owner // a type parameter may turn out to be anything
 	}
-	for name in PLAIN_NAMES {
-		if s == name {
-			return .Plain
-		}
-	}
 	name := base_name(s)
+	if open[s] {
+		return .Plain
+	}
+	if name != s {
+		return instance_kind(t, s, name, open)
+	}
+	kind := declared_kind(t, name, open)
+	elsewhere, packages := foreign_kind(&t.outside, name)
+	switch {
+	case packages == 0:
+		return kind
+	case elsewhere == .Plain:
+		return .Plain if kind == .Unknown && !t.own[name] else kind
+	case elsewhere == kind && !t.own[name]:
+		return kind
+	}
+	return .Unknown // one of the types called that holds references, and nothing tells which one a value is of
+}
+
+// The kind of a generic type with its parameters filled in, `Maybe($T=^int)`. The compiler gives each of those by its
+// full name. What it gives for the bare name has no fields, so that says nothing.
+@(private = "file")
+instance_kind :: proc(t: ^Strict_Types, type, name: string, open: ^map[string]bool) -> Kind {
+	_, packages := foreign_kind(&t.outside, name)
+	if packages > 1 || packages == 1 && t.own[name] {
+		return .Unknown // nothing tells which one a value is of
+	}
+	texts, found := t.texts[type]
+	if !found {
+		return .Unknown
+	}
+	open[type] = true
+	worst := Kind.Plain
+	for text in texts {
+		worst = worse(worst, find_kind(t, text, open))
+	}
+	return worst
+}
+
+// The worst kind of the types called `name` whose make-up the compiler gave.
+@(private = "file")
+declared_kind :: proc(t: ^Strict_Types, name: string, open: ^map[string]bool) -> Kind {
+	if is_plain_name(name) {
+		return .Unknown if t.own[name] else .Plain
+	}
+	worst := Kind.Plain
 	if name in t.structs {
-		worst := Kind.Plain
+		open[name] = true
 		for fields in t.structs[name] {
 			for f in fields {
-				worst = worse(worst, inside(kind_of(t, f.type)))
+				worst = worse(worst, inside_kind(find_kind(t, f.type, open)))
 			}
 		}
 		return worst
@@ -92,29 +153,75 @@ find_kind :: proc(t: ^Strict_Types, type: string) -> Kind {
 	if !found {
 		return .Unknown
 	}
-	worst := Kind.Plain
+	open[name] = true
 	for text in texts {
-		worst = worse(worst, kind_of(t, text))
+		worst = worse(worst, find_kind(t, text, open))
 	}
 	return worst
 }
 
+// Whether any bits will do as a value of that plain type: it holds no procedure, and no name of a type.
+only_numbers :: proc(t: ^Strict_Types, type: string, depth := 0) -> bool {
+	if depth > 32 {
+		return false // names that go round in a circle
+	}
+	has :: strings.has_prefix
+	s := strings.trim_space(type)
+	switch {
+	case has(s, "distinct "):
+		return only_numbers(t, s[len("distinct "):], depth + 1)
+	case has(s, "#simd["):
+		return only_numbers(t, element_type(s[len("#simd"):]), depth + 1)
+	case has(s, "matrix[") || has(s, "bit_set[") || has(s, "enum") || has(s, "bit_field"):
+		return true
+	case has(s, "["):
+		return only_numbers(t, element_type(s), depth + 1)
+	case has(s, "struct"):
+		for part in type_parts(s) {
+			colon := strings.index(part, ": ")
+			if colon < 0 || !only_numbers(t, part[colon + 2:], depth + 1) {
+				return false
+			}
+		}
+		return true
+	}
+	if is_plain_name(s) {
+		return s != "typeid" && s != "Allocator" && s != "Source_Code_Location"
+	}
+	if s in t.structs {
+		for fields in t.structs[s] {
+			for f in fields {
+				only_numbers(t, f.type, depth + 1) or_return
+			}
+		}
+		return true
+	}
+	if s not_in t.texts {
+		return false
+	}
+	for text in t.texts[s] {
+		only_numbers(t, text, depth + 1) or_return
+	}
+	return true
+}
+
 // What a value is when it has a part of kind `k`.
-@(private = "file")
-inside :: proc(k: Kind) -> Kind {
+inside_kind :: proc(k: Kind) -> Kind {
 	return .Owner if k == .Ref || k == .Raw else k
 }
 
-@(private = "file")
 worse :: proc(a, b: Kind) -> Kind {
 	if a == .Unknown || b == .Unknown {
 		return .Unknown
+	}
+	if a != .Plain && b != .Plain && a != b {
+		return .Unknown // two types of one name, and what holds for the one does not for the other
 	}
 	return a if b == .Plain else b
 }
 
 @(private = "file")
-kind_of_parts :: proc(t: ^Strict_Types, s: string) -> Kind {
+kind_of_parts :: proc(t: ^Strict_Types, s: string, open: ^map[string]bool) -> Kind {
 	if strings.contains(s, " fields...}") || strings.contains(s, " variants...}") {
 		return .Unknown // the compiler shortened it
 	}
@@ -128,7 +235,7 @@ kind_of_parts :: proc(t: ^Strict_Types, s: string) -> Kind {
 			}
 			type = part[colon + 2:]
 		}
-		worst = worse(worst, inside(kind_of(t, type)))
+		worst = worse(worst, inside_kind(find_kind(t, type, open)))
 	}
 	return worst
 }
@@ -174,9 +281,9 @@ base_name :: proc(s: string) -> string {
 
 // What a named type is made of, or the type itself. "" when two packages have a type of that name.
 spelled_out :: proc(t: ^Strict_Types, type: string) -> string {
-	texts, found := t.texts[base_name(type)]
+	texts, found := t.texts[type]
 	if !found {
-		return type
+		return type if base_name(type) == type else ""
 	}
 	return texts[0] if len(texts) == 1 else ""
 }
@@ -207,7 +314,7 @@ written_type :: proc(c: ^Check, e: ^ast.Expr) -> string {
 		return fmt.aprintf("^%s", written_type(c, n.elem))
 	case ^ast.Array_Type:
 		length := "" if n.len == nil else text_of(c, n.len)
-		return fmt.aprintf("%s[%s]%s", n.tag != nil ? "#soa" : "", length, written_type(c, n.elem))
+		return fmt.aprintf("%s[%s]%s", n.tag != nil ? text_of(c, n.tag) : "", length, written_type(c, n.elem))
 	case ^ast.Dynamic_Array_Type:
 		return fmt.aprintf("%s[dynamic]%s", n.tag != nil ? "#soa" : "", written_type(c, n.elem))
 	case ^ast.Map_Type:
@@ -283,6 +390,7 @@ collect_structs :: proc(t: ^Strict_Types, c: ^Check) {
 				k.t.structs[name] = {}
 			}
 			append(&k.t.structs[name], fields[:])
+			k.t.own[name] = true
 		}
 		return v
 	}

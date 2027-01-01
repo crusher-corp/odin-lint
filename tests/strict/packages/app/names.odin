@@ -2,9 +2,9 @@ package app
 
 import "../pool"
 
-// Here Inner holds an Outer, in pool it is the other way round. Right code, but the names go in a circle.
+// Here Inner holds an Outer, in pool it is the other way round. The names go in a circle, the types do not.
 Inner :: struct {
-	outer: pool.Outer, // want
+	outer: pool.Outer,
 }
 
 inner_of :: proc(i: ^Inner) -> int {

@@ -165,7 +165,7 @@ Target :: struct {
 
 STRICT :: "strict"
 
-run_strict :: proc(sem: ^tf.Semantics) -> []Finding {
+run_strict :: proc(sem: ^tf.Semantics, collections: map[string]string) -> []Finding {
 	s := new(Strict)
 	checks: [dynamic]Check
 	for &exported in sem.exported {
@@ -180,19 +180,31 @@ run_strict :: proc(sem: ^tf.Semantics) -> []Finding {
 		append(&checks, c)
 	}
 	s.checks = checks[:]
+	if len(checks) == 0 {
+		fail("strict: the compiler looked into no file, so there is nothing that could be called safe")
+	}
 	for e in sem.entities {
 		if e.kind == .Type && e.type >= 0 && sem.types[e.type] != e.name {
 			if e.name not_in s.types.texts {
 				s.types.texts[e.name] = {}
 			}
 			append(&s.types.texts[e.name], sem.types[e.type])
+			for c in s.checks {
+				s.types.own[e.name] ||= c.exported.file == e.file
+			}
 		}
 	}
+	collect_foreign(&s.types.outside, sem, s.checks, collections)
 	// From core:strings: the only type of another package that owns something.
 	s.types.structs["Builder"] = {}
 	append(&s.types.structs["Builder"], []Strict_Field{{name = "buf", type = "[dynamic]u8", entity = -1}})
 	for &c in s.checks {
 		collect_structs(&s.types, &c)
+	}
+	for name in REFERENCE_NAMES {
+		if _, packages := foreign_kind(&s.types.outside, name); packages > 0 || s.types.own[name] {
+			s.types.kinds[name] = .Unknown // a package gives the name another meaning
+		}
 	}
 	for &c in s.checks {
 		check_declarations(s, &c)
@@ -258,6 +270,7 @@ kind :: proc(w: ^Walker, type: string) -> Kind {
 TRUSTED_CORE := []string {
 	"core:math", "core:strings", "core:slice", "core:strconv", "core:fmt", "core:unicode", "core:hash", "core:log",
 	"core:time", "core:mem", "base:intrinsics", "base:builtin", "core:bits", "core:testing",
+	"core:simd",
 }
 
 // Whether the package at `path`, relative to the file of `c`, is one of those checked in this run.
@@ -311,6 +324,10 @@ check_declarations :: proc(s: ^Strict, c: ^Check) {
 						refuse(s, c, name.pos, "field %s: strict mode cannot follow a %s", text_of(c, name), type == "" ? "type it does not know" : type)
 					case k != .Plain && n.is_raw_union:
 						refuse(s, c, name.pos, "field %s: a #raw_union with references in it can be read as anything", text_of(c, name))
+					case n.is_raw_union && !only_numbers(&s.types, type):
+						// Plain or not, a number written next to a procedure can be called, and a type id or the tag
+						// of a union can be made up, so only parts for which any bytes will do may share their place.
+						refuse(s, c, name.pos, "field %s: a %s in a #raw_union can be made up from the other fields", text_of(c, name), type)
 					case k != .Plain && .Using in field.flags:
 						refuse(s, c, name.pos, "field %s: `using` gives what is in it two names", text_of(c, name))
 					}
@@ -765,8 +782,9 @@ change :: proc(w: ^Walker, p: Spot, node: ^ast.Node, why: string) -> bool {
 	return true
 }
 
-// Whether anything the value points into changed after it was made.
-still_good :: proc(w: ^Walker, v: Value, node: ^ast.Node) -> bool {
+// Whether anything the value points into changed after it was made. `deep`: what that leads to is used too, which is not
+// so for a place that is written or looked into: there the next read checks what it finds.
+still_good :: proc(w: ^Walker, v: Value, node: ^ast.Node, deep := true) -> bool {
 	for e in w.events[min(v.at, len(w.events)):] {
 		for r in v.roots {
 			if kills(e.place, r) {
@@ -775,7 +793,35 @@ still_good :: proc(w: ^Walker, v: Value, node: ^ast.Node) -> bool {
 			}
 		}
 	}
+	if !deep {
+		return true
+	}
+	// A list of borrows on the stack outlives what they point into.
+	for r in through_views(w, v.roots) {
+		if view, known := w.s.vars[r.var]; known && !view.owned && view.killed != "" {
+			no(w, node, "this leads to %s, which was %s", names_of(w, keys_of(view.roots)), view.killed)
+			return false
+		}
+	}
 	return true
+}
+
+// `roots` and, for a variable among them that only borrows, what that variable points into, and so on. All that can be
+// reached from a value with these roots is in one of them or owned by one of them.
+through_views :: proc(w: ^Walker, roots: []Spot) -> []Spot {
+	out: [dynamic]Spot
+	append(&out, ..roots)
+	seen: map[i32]bool
+	for i := 0; i < len(out); i += 1 {
+		var := out[i].var
+		view, known := w.s.vars[var]
+		if !known || view.owned || seen[var] {
+			continue
+		}
+		seen[var] = true
+		append(&out, ..keys_of(view.roots))
+	}
+	return out[:]
 }
 
 // Refuses the use of a place that was freed or moved out. `deep`: what it holds is used too.
@@ -1014,6 +1060,10 @@ walk_proc :: proc(s: ^Strict, p: ^Strict_Proc) {
 		p      = p,
 	}
 	w.s.reachable = true
+	if is_generic(p.c, p.lit) && never_compiled(p.c, p.lit.body) {
+		refuse(s, p.c, p.lit.pos, "%s is generic and nothing here uses it: the compiler never looks into such a procedure", p.name)
+		return
+	}
 	for param, i in p.params {
 		k := kind(&w, param.type)
 		if k == .Unknown || k == .Raw {
@@ -1075,6 +1125,66 @@ mentions :: proc(c: ^Check, body: ^ast.Stmt, index: i32) -> bool {
 	v := ast.Visitor{visit, &k}
 	ast.walk(&v, body)
 	return k.found
+}
+
+// True for code that the compiler never looked into: it has names, and the compiler knows none of them. In code that it
+// compiles it knows every name, down to `nil` and `int`.
+never_compiled :: proc(c: ^Check, node: ^ast.Node) -> bool {
+	names, known := names_in(c, node)
+	return names > 0 && known == 0
+}
+
+@(private = "file")
+is_generic :: proc(c: ^Check, lit: ^ast.Proc_Lit) -> bool {
+	return lit.type.params != nil && strings.contains(text_of(c, lit.type.params), "$")
+}
+
+// How many names there are in `node`, and how many of them mean something to the compiler.
+@(private = "file")
+names_in :: proc(c: ^Check, node: ^ast.Node) -> (names, known: int) {
+	Search :: struct {
+		c:            ^Check,
+		names, known: int,
+	}
+	visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+		if node == nil {
+			return nil
+		}
+		k := (^Search)(v.data)
+		if ident, is_ident := node.derived.(^ast.Ident); is_ident {
+			k.names += 1
+			k.known += entity_at(k.c, ident.pos.offset) >= 0 ? 1 : 0
+		}
+		return v
+	}
+	k := Search{c, 0, 0}
+	v := ast.Visitor{visit, &k}
+	ast.walk(&v, node)
+	return k.names, k.known
+}
+
+// Whether a branch of a `when` is left out. The compiler calls a branch inactive when it is left out for one of the types
+// a generic procedure is used with. Only one that is left out for all of them can be skipped, the others are refused.
+is_left_out :: proc(w: ^Walker, branch: ^ast.Node) -> bool {
+	if !is_inactive(w.c, branch) {
+		return false
+	}
+	if never_compiled(w.c, branch) {
+		return true
+	}
+	if block, is_block := branch.derived.(^ast.Block_Stmt); is_block && len(block.stmts) == 0 {
+		return true
+	}
+	_, known := names_in(w.c, branch)
+	generic := known > 0
+	for p in w.strict.order {
+		inside := p.c == w.c && p.lit.pos.offset <= branch.pos.offset && branch.pos.offset < p.lit.end.offset
+		generic ||= inside && is_generic(p.c, p.lit)
+	}
+	if generic {
+		no(w, branch, "this branch may be left out for only some of the types this is used with")
+	}
+	return true
 }
 
 // What happens at a return, or at the end of the body.
